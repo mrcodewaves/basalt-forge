@@ -131,7 +131,21 @@ __global__ void sampler_greedy_kernel(const float* __restrict__ logits, int n_vo
     // elements contributes nothing rather than contributing a bogus zero.
     float bv = __int_as_float(0xff800000);   // -inf
     int best = n_vocab;
-    for (int v = threadIdx.x; v < n_vocab; v += blockDim.x) {
+    // On a single SM the plain greedy scan is latency bound. Issue independent
+    // loads together, preserving the original ascending order for ties and NaNs.
+    int v = threadIdx.x;
+    if (!use_bits && !p.logit_bias && !p.allow_mask) {
+        constexpr int batch = 8;
+        for (; v <= n_vocab - batch * (int) blockDim.x; v += batch * blockDim.x) {
+            float score[batch];
+#pragma unroll
+            for (int i = 0; i < batch; ++i) score[i] = l[v + i * blockDim.x];
+#pragma unroll
+            for (int i = 0; i < batch; ++i)
+                if (score[i] > bv) { bv = score[i]; best = v + i * blockDim.x; }
+        }
+    }
+    for (; v < n_vocab; v += blockDim.x) {
         if (!token_allowed(p, v)) continue;
         const float s = apply_penalties(p.logit_bias ? l[v] + p.logit_bias[v] : l[v], hit_count(v), p);
         if (s > bv) { bv = s; best = v; }
