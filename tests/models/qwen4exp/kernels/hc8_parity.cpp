@@ -131,6 +131,31 @@ int main(int argc, char** argv) {
     };
     Out o[3];
     for (auto& x : o) alloc_out(x);
+    if (a3b && K::hc_fused_supported()) {
+        // A3B uses a compact shared-memory layout for a single row. Check it
+        // against the first row of the full layout, including the in-place write.
+        for (int i = 0; i < 2; ++i) {
+            auto& out = o[i];
+            expect(cudaMemcpy(out.R, R.data(), R.size() * 4, cudaMemcpyHostToDevice) == cudaSuccess, "upload residual");
+            K::HcFusedArgs a;
+            a.n_embd = N; a.T = i + 1; a.apply = true;
+            a.R = a.R_out = out.R; a.bo_prev = dbo; a.inj_prev = dinj;
+            a.w_norm = dwn; a.w_down = (const uint16_t*) kd; a.w_up = (const uint16_t*) ku;
+            a.w_inject = (const uint16_t*) ki; a.inject_out = out.io;
+            a.mixed = out.mix; a.xn = out.xn; a.rs = out.rs; a.lo = out.lo;
+            K::hc_fused_read(a, nullptr);
+            expect(cudaDeviceSynchronize() == cudaSuccess, "A3B fused read");
+        }
+        auto identical = [](const float* a, const float* b, size_t count) {
+            const auto lhs = get(a, count), rhs = get(b, count);
+            return std::memcmp(lhs.data(), rhs.data(), count * sizeof(float)) == 0;
+        };
+        expect(identical(o[0].mix, o[1].mix, N), "A3B mixed row independent of width");
+        expect(identical(o[0].R, o[1].R, D), "A3B residual independent of width");
+        expect(identical(o[0].io, o[1].io, HC), "A3B injection independent of width");
+        expect(identical(o[0].rs, o[1].rs, HC), "A3B scales independent of width");
+        expect(identical(o[0].lo, o[1].lo, LR), "A3B low-rank row independent of width");
+    }
     // run `which` (0: hc8 copies, 1: bf16, 2: dequantized copies through the bf16 read) on tokens `tok` in columns 0..n-1
     auto run = [&](int which, Out& out, const std::vector<int>& tok, bool apply, bool inject) {
         cudaMemcpy(out.R, R.data(), R.size() * 4, cudaMemcpyHostToDevice);

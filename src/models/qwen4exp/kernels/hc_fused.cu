@@ -864,14 +864,18 @@ __device__ void hc_up_cp(const HcFusedArgs& a, UpSlice sl, int tid, char* smem, 
             *reinterpret_cast<int4*>(dst) = make_int4(0, 0, 0, 0);
         }
     }
-    for (int idx = tid; idx < HC * UPCM_SL * 2; idx += THREADS) {
-        const int slot = idx >> 1;
-        const int half16 = idx & 1;
+    // A3B has eight half scales per row, Flash-Next has sixteen. A second
+    // 16-byte copy on A3B would race the next slot and cross slice boundaries.
+    constexpr int chunks = SU8 * sizeof(uint16_t) / 16;
+    static_assert(SU8 % 8 == 0 && chunks > 0);
+    for (int idx = tid; idx < HC * UPCM_SL * chunks; idx += THREADS) {
+        const int slot = idx / chunks;
+        const int chunk = idx % chunks;
         const int c = slot / UPCM_SL;
         const int dd = slot - c * UPCM_SL;
-        char* dst = reinterpret_cast<char*>(sc + slot * SU8) + half16 * 16;
+        char* dst = reinterpret_cast<char*>(sc + slot * SU8) + chunk * 16;
         if (dd < sl.nc) {
-            const char* src = reinterpret_cast<const char*>(a.s_up + ((size_t) c * N + (sl.c0 + dd)) * SU8) + half16 * 16;
+            const char* src = reinterpret_cast<const char*>(a.s_up + ((size_t) c * N + (sl.c0 + dd)) * SU8) + chunk * 16;
             asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n"
                          ::"r"(smem_u32(dst)), "l"(src) : "memory");
         } else {
@@ -1288,7 +1292,7 @@ __global__ void __launch_bounds__(THREADS, 1) hc_fused_kernel(const __grid_const
     __shared__ float s_ssp[MAXT * WARPS];   // the sums of squares per (token, warp)
     __shared__ int s_item;
     __shared__ unsigned s_tag;
-    float* const s_dw = reinterpret_cast<float*>(smem + CN_DWOFF);   // a down item's int8-row scales (read early)
+    float* const s_dw = I8 ? reinterpret_cast<float*>(smem + CN_DWOFF) : nullptr;   // a down item's int8-row scales (read early)
     const HcFusedArgs& a = L.a;
     const int b = blockIdx.x, tid = threadIdx.x, nb = L.nb;
     unsigned long long* dbg = L.dbg;
@@ -2203,7 +2207,19 @@ static void hc_fused_read_tile(const HcFusedArgs& a, void* stream, bool chain = 
         std::memcpy(L.tm, maps, sizeof L.tm);
     }
     L.nu = a.xq != nullptr && a.w_router == nullptr ? CN_MIN_NU : 0;   // whole q8_1 blocks
-    launch_pdl(kKernels[a.i8_down != nullptr ? 1 : 0][g_dbg != nullptr ? 1 : 0][a.T - 1], dim3((unsigned) L.nb), dim3(THREADS), (size_t) SMEM,
+    int smem = SMEM;
+#ifdef HC_FUSED_VARIANT
+    // One A3B token has 72 down items and 64 up items. With the eight-token
+    // reservation only one block fits per SM and some up slices start late.
+    if (a.T == 1 && a.i8_down == nullptr && !g_dbg && d.major == 8) {
+        constexpr int down = CN_XOFF + CN_W * 4;
+        constexpr int up = 128 + UPSC_B + UPCM_SL * UPGB8 + (LOS + 3 * HC * UPCM_SL) * 4;
+        static_assert(down <= 42 * 1024 && up <= 42 * 1024 && UPCM_SL * UPGB8 >= UPCM);
+        smem = 42 * 1024;
+        L.nb = CN_ND + CN_MIN_NU;
+    }
+#endif
+    launch_pdl(kKernels[a.i8_down != nullptr ? 1 : 0][g_dbg != nullptr ? 1 : 0][a.T - 1], dim3((unsigned) L.nb), dim3(THREADS), (size_t) smem,
                (cudaStream_t) stream, L);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
