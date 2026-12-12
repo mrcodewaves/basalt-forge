@@ -192,6 +192,22 @@ bool parity(cudaStream_t s) {
             gdn_ref(g, commit, s);
             CK(cudaStreamSynchronize(s));
             const auto ra = host(g.state, g.nl * GDN_FLOATS * 4);
+            if (n_keep == 1 && p0 == 0) {
+                for (bool silu : {false, true}) {
+                    CK(cudaMemcpyAsync(g.state, g.state0, GDN_FLOATS * 4, cudaMemcpyDeviceToDevice, s));
+                    gdn_step_norm_multi(g.state, g.h, C, g.gate, g.beta, g.z, g.gamma, EPS, g.y, HK, HV, 1, nullptr, s, 0, silu);
+                    CK(cudaStreamSynchronize(s));
+                    const auto expected = host(g.y, HV * S * 4);
+                    CK(cudaMemsetAsync(g.y, 0xff, HV * S * 4, s));
+                    gdn_step_norm_multi(g.state, g.h, C, g.gate, g.beta, g.z, g.gamma, EPS, g.y, HK, HV, 1, nullptr, s, 0, silu, g.qkv);
+                    CK(cudaStreamSynchronize(s));
+                    const auto state = host(g.state, GDN_FLOATS * 4);
+                    if (expected != host(g.y, HV * S * 4) || !std::equal(state.begin(), state.end(), ra.begin())) {
+                        std::printf("  single-row GDN output, state or history differs (silu=%d)\n", silu);
+                        ok = false;
+                    }
+                }
+            }
             for (int blocks : {1, 7, 24, 32, 170}) {
                 CK(cudaMemcpy(g.state, g.state0, g.nl * GDN_FLOATS * 4, cudaMemcpyDeviceToDevice));
                 CK(cudaDeviceSynchronize());

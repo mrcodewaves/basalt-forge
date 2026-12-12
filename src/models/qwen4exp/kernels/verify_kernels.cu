@@ -528,10 +528,18 @@ __global__ void __launch_bounds__(S * RG) gdn_step_norm_multi_kernel(float* __re
                                                                      const float* __restrict__ z,
                                                                      const float* __restrict__ gamma, float eps,
                                                                      float* __restrict__ y, int h_k, int h_v, int T,
-                                                                     const int32_t* __restrict__ n_keep, int t_out_begin) {
+                                                                     const int32_t* __restrict__ n_keep, int t_out_begin,
+                                                                     const float* __restrict__ in_place_qkv) {
     pdl_wait();
-    gdn_step_norm_body<SILU>(state, hbuf, C, gate, beta, z, gamma, eps, y, h_k, h_v, n_keep ? *n_keep : T, n_keep != nullptr,
-                       t_out_begin);
+    // The convolution already ran. These blocks write only the history just
+    // past the recurrent state, so they need no barrier with the value heads.
+    if ((int) blockIdx.x >= h_v) {
+        const int c = ((int) blockIdx.x - h_v) * S * RG + threadIdx.y * S + threadIdx.x;
+        gdn_conv_commit_n(state + (size_t) S * h_v * S, in_place_qkv, C, 1, c);
+        return;
+    }
+    gdn_step_norm_body<SILU>(state, hbuf, C, gate, beta, z, gamma, eps, y, h_k, h_v, n_keep ? *n_keep : T,
+                            n_keep != nullptr || in_place_qkv != nullptr, t_out_begin);
 }
 
 // the verify form over a segmented window: block row y is a segment's first row; the state is only read
@@ -1021,9 +1029,9 @@ void gdn_ab_multi(const float* x, const uint16_t* w_alpha, const uint16_t* w_bet
 
 void gdn_step_norm_multi(float* state, const float* h, int conv_channels, const float* gate, const float* beta,
                          const float* z, const float* gamma, float eps, float* y, int h_k, int h_v, int n_tok,
-                         const int32_t* n_keep, void* stream, int t_out_begin, bool silu) {
+                         const int32_t* n_keep, void* stream, int t_out_begin, bool silu, const float* in_place_qkv) {
     if (!state || !h || !gate || !beta || !z || !gamma || !y || h_k <= 0 || h_v % h_k || n_tok < 1 ||
-        n_tok > kVerifySegMaxT) {
+        n_tok > kVerifySegMaxT || (in_place_qkv && (n_tok != 1 || n_keep || t_out_begin != 0))) {
         basalt::log::error("basalt", "gdn_step_norm_multi: invalid arguments");
         std::exit(1);
     }
@@ -1031,12 +1039,13 @@ void gdn_step_norm_multi(float* state, const float* h, int conv_channels, const 
         gdn_step_commit_kernel<<<dim3((unsigned) h_v, 4u), dim3(32, RG), 0, (cudaStream_t) stream>>>(
             state, h, conv_channels, gate, beta, h_k, h_v, n_keep);
     } else {
+        const unsigned blocks = h_v + (in_place_qkv ? (conv_channels + S * RG - 1) / (S * RG) : 0);
         if (silu)
-            launch_pdl(gdn_step_norm_multi_kernel<true>, dim3((unsigned) h_v), dim3(S, RG), 0, (cudaStream_t) stream,
-                       state, h, conv_channels, gate, beta, z, gamma, eps, y, h_k, h_v, n_tok, n_keep, t_out_begin);
+            launch_pdl(gdn_step_norm_multi_kernel<true>, dim3(blocks), dim3(S, RG), 0, (cudaStream_t) stream,
+                       state, h, conv_channels, gate, beta, z, gamma, eps, y, h_k, h_v, n_tok, n_keep, t_out_begin, in_place_qkv);
         else
-            launch_pdl(gdn_step_norm_multi_kernel<false>, dim3((unsigned) h_v), dim3(S, RG), 0, (cudaStream_t) stream,
-                       state, h, conv_channels, gate, beta, z, gamma, eps, y, h_k, h_v, n_tok, n_keep, t_out_begin);
+            launch_pdl(gdn_step_norm_multi_kernel<false>, dim3(blocks), dim3(S, RG), 0, (cudaStream_t) stream,
+                       state, h, conv_channels, gate, beta, z, gamma, eps, y, h_k, h_v, n_tok, n_keep, t_out_begin, in_place_qkv);
     }
     check("gdn_step_norm_multi");
 }

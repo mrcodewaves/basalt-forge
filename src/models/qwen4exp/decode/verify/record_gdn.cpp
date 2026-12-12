@@ -199,7 +199,20 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
         out_proj();
         goto gdn_done;
     }
-    if (gdnf_fork && gdnf == 3) gdnf_z_side();
+    const bool overlap_z = !gdnf && n == 1 && N == 2048 && !v_.prof_on_ && !ple_open && !lz_open &&
+                           v_.sh_cs_ && v_.sh_cs_ != cs && v_.ev_fork_ && v_.ev_join_;
+    // Alpha/beta and Z only consume the input. Both can run beside QKV.
+    const bool overlap_ab = overlap_z && v_.sh_hi_ && v_.sh_hi_ != cs && v_.ev_sh2_;
+    auto gates = [&](cudaStream_t stream) {
+        gdn_ab_multi(xm, (const uint16_t*) wa->data, (const uint16_t*) wb->data, (const float*) wdt->data,
+                     (const float*) wsa->data, gate, beta, (int) N, (int) HV, n, stream);
+    };
+    if (overlap_z || (gdnf_fork && gdnf == 3)) gdnf_z_side();
+    if (overlap_ab) {
+        cudaStreamWaitEvent(v_.sh_hi_, v_.ev_fork_, 0);
+        gates(v_.sh_hi_);
+        cudaEventRecord(v_.ev_sh2_, v_.sh_hi_);
+    }
     dense_proj(1, wqkv->native_type, wqkv->native_data, v_.xq_, qkv, (int) N, (int) C, n, cs);
     stamp(l, 2);
     if (gdnf) {
@@ -229,29 +242,35 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
         }
         goto gdn_done;
     }
-    }
     if (v_.batch_rec_) {   // each row from its segment's conv history, the slots read from the table
         gdn_conv_l2_seg(v_.segb_, (size_t) gi * gdn_floats + (size_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size,
                         qkv, (const float*) wc->data, hb, (int) C, (int) (2 * HK), EPS, n, cs);
     } else
     gdn_conv_l2_multi(conv, qkv, (const float*) wc->data, hb, (int) C, (int) (2 * HK), EPS, n, cs, 0);
     stamp(l, 3);
-    gdn_ab_multi(xm, (const uint16_t*) wa->data, (const uint16_t*) wb->data, (const float*) wdt->data,
-                 (const float*) wsa->data, gate, beta, (int) N, (int) HV,
-                 n, cs);
+    if (overlap_ab) cudaStreamWaitEvent(cs, v_.ev_sh2_, 0);
+    else gates(cs);
     stamp(l, 4);
-    dense_proj(2, wg->native_type, wg->native_data, v_.xq_, v_.z_, (int) N, (int) ZV, n, cs);
+    if (overlap_z) cudaStreamWaitEvent(cs, v_.ev_join_, 0);
+    else dense_proj(2, wg->native_type, wg->native_data, v_.xq_, v_.z_, (int) N, (int) ZV, n, cs);
     stamp(l, 5);
     // the recurrence from the untouched state over tokens [0, T); outputs only for this group's
     if (v_.batch_rec_) {   // each segment's recurrence from its own slot's state
         gdn_step_norm_seg(v_.segb_, (size_t) gi * gdn_floats, hb, (int) C, gate, beta, v_.z_, (const float*) wnm->data,
                           EPS, v_.y_, (int) HK, (int) HV, n, cs, g.gdn_gate_silu);
-    } else
-    gdn_step_norm_multi(state, hb, (int) C, gate, beta, v_.z_, (const float*) wnm->data, EPS, v_.y_, (int) HK,
-                        (int) HV, T, nullptr, cs, 0, g.gdn_gate_silu);
+    } else {
+        // A single solo row is always accepted. Reuse the mid-chain commit
+        // bookkeeping so a later commit cannot advance this state twice.
+        const bool in_place = n == 1 && N == 2048 && v_.gdn_in_place_ && !v_.lazy_on() &&
+                              !v_.gs_split_ && !v_.next_ && v_.lb_ == 0 && v_.le_ >= g.n_layers;
+        if (in_place) v_.in_place_[v_.ar_off_ ? 1 : 0][(size_t) gi] = 1;
+        gdn_step_norm_multi(state, hb, (int) C, gate, beta, v_.z_, (const float*) wnm->data, EPS, v_.y_, (int) HK,
+                            (int) HV, T, nullptr, cs, 0, g.gdn_gate_silu, in_place ? qkv : nullptr);
+    }
     stamp(l, 6);
     native_quantize_q8_1(v_.y_, v_.xq_, (int) ZV, n, cs);
     out_proj();
+    }
     gdn_done:;
     return true;
 }

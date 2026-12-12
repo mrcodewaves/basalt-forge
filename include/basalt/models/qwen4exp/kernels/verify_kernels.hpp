@@ -129,12 +129,14 @@ void ple_hist_scatter(float* const* slots, const float* work, const SegRow* rows
 void gdn_ab_multi(const float* x, const uint16_t* w_alpha, const uint16_t* w_beta, const float* dt, const float* ssm_a,
                   float* gate, float* beta, int n_embd, int h_v, int n_tok, void* stream);
 /// The recurrence + output norm for T tokens (h = (T, conv_channels) as q|k|v, gate/beta (T, h_v), z/y
-/// (T, value_dim)).  With `n_keep == nullptr` the state is read and NOT written (verify); otherwise the first
-/// *n_keep tokens are run and the state is written (commit; `y` may be scratch).  Bitwise `fused_gdn_step_norm`.
+/// (T, value_dim)). A solo window that always keeps its only row can pass in_place_qkv to update
+/// both state and the trailing convolution history. Otherwise a null n_keep only reads state.
+/// A non-null n_keep commits the first *n_keep tokens. Bitwise equal to fused_gdn_step_norm.
 /// `silu`: the output gate is silu(z) instead of sigmoid(z).
 void gdn_step_norm_multi(float* state, const float* h, int conv_channels, const float* gate, const float* beta,
                          const float* z, const float* gamma, float eps, float* y, int h_k, int h_v, int n_tok,
-                         const int32_t* n_keep, void* stream, int t_out_begin = 0, bool silu = false);
+                         const int32_t* n_keep, void* stream, int t_out_begin = 0, bool silu = false,
+                         const float* in_place_qkv = nullptr);
 /// Up to kWordCopyMax disjoint device word ranges copied by one launch (the pipelined pair's state snapshot).
 constexpr int kWordCopyMax = 32;
 struct WordCopy {
