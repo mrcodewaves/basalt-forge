@@ -1,6 +1,7 @@
 #include <vector>
 // src/models/qwen4exp/prefill/gemm.cu - see include/basalt/models/qwen4exp/prefill/gemm.hpp.
 #include "basalt/models/qwen4exp/prefill/gemm.hpp"
+#include "basalt/models/qwen4exp/shape.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/kernels/dequant_bf16.hpp"
 #include "basalt/prefill/i8_gemm.hpp"
@@ -172,8 +173,12 @@ __global__ void __launch_bounds__(128) thin_kernel(const uint16_t* __restrict__ 
 }
 constexpr int64_t kThinMaxN = 256;
 // the thin kernel's operands: K a whole number of steps, 16-byte aligned rows
-bool thin_fits(const uint16_t* X, const uint16_t* W, int64_t N, int64_t K, float beta) {
-    return N <= kThinMaxN && K % TH_BK == 0 && ((uintptr_t) X & 15) == 0 && ((uintptr_t) W & 15) == 0 &&
+bool thin_fits(const uint16_t* X, const uint16_t* W, int64_t N, int64_t K, float beta, bool bf16 = true) {
+    // Flash's BF16 HC up projection must use the same ordered MMA chain as gr_up_mix.
+    // A single-pass cuBLAS product can still reduce K in a different order on Ada.
+    constexpr auto flash = models::qwen4exp::kFlash;
+    const bool hc_up = bf16 && N == 4 * flash.embd && K == flash.lr;
+    return (N <= kThinMaxN || hc_up) && K % TH_BK == 0 && ((uintptr_t) X & 15) == 0 && ((uintptr_t) W & 15) == 0 &&
            (beta == 0.0f || beta == 1.0f);
 }
 void thin_launch(bool f16, const uint16_t* X, ThinSegs& sg, int64_t T, int64_t K, float beta, cudaStream_t s);
@@ -257,6 +262,10 @@ Pinned& pinned(int type, int64_t N, int64_t K, int64_t ldy, size_t ws) {
          cublasLtMatmulPreferenceCreate(&pref) == CUBLAS_STATUS_SUCCESS &&
          cublasLtMatmulPreferenceSetAttribute(pref, CUBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &ws, sizeof ws) ==
              CUBLAS_STATUS_SUCCESS;
+    // Ask for single-pass candidates up front. Otherwise split-K can occupy the entire shortlist.
+    const uint32_t reductions = CUBLASLT_REDUCTION_SCHEME_NONE;
+    ok = ok && cublasLtMatmulPreferenceSetAttribute(pref, CUBLASLT_MATMUL_PREF_REDUCTION_SCHEME_MASK,
+                                                   &reductions, sizeof reductions) == CUBLAS_STATUS_SUCCESS;
     cublasLtMatmulHeuristicResult_t rs[16]{};
     int got = 0;
     bool found = false;
@@ -542,7 +551,7 @@ void Gemm::bf16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64
 
 void Gemm::product(int type, const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy,
                    float beta, const char* what) {
-    if ((type == CUDA_R_16BF || type == CUDA_R_16F) && thin_fits(X, W, N, K, beta)) {
+    if ((type == CUDA_R_16BF || type == CUDA_R_16F) && thin_fits(X, W, N, K, beta, type == CUDA_R_16BF)) {
         thin(type == CUDA_R_16F, X, W, Y, T, N, K, ldy, beta, (cudaStream_t) stream_);
         return;
     }
