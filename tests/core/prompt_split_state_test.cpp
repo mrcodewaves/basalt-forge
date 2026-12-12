@@ -91,6 +91,8 @@ void fill_state(const SessionState& s, const ModelGeometry& g, uint64_t gdn_row)
     fill(s.gdn_state, (size_t) (s.gdn_alloc * (int64_t) gdn_row));
     for (int64_t j = 0; j < s.qsa_alloc; ++j)
         for (const Arr& a : arrays(s.qsa_states[s.qsa_ord0 + j], g)) fill_arr(a);
+    // Finish pageable uploads before the nonblocking staged-copy streams read the last word.
+    CHECK(cudaStreamSynchronize(nullptr) == cudaSuccess);
 }
 
 // [lo, hi) of the bytes of `got` equal `want`'s, the rest `before`'s
