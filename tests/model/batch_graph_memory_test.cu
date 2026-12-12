@@ -3,8 +3,24 @@
 // again gets its graph.
 #include "basalt/model/batch_driver.hpp"
 
+#include "basalt/platform/system.hpp"
+
 #include <cstdio>
 #include <vector>
+
+#ifdef BASALT_WRAP_GRAPH_INSTANTIATE
+// Under WSL2 exhausting paged allocations can break even the direct stream. Fail only the
+// first instantiation, leaving the capture, fallback, cache and subsequent graph real.
+static bool fail_next_graph = false;
+extern "C" cudaError_t __real_cudaGraphInstantiate(cudaGraphExec_t*, cudaGraph_t, unsigned long long);
+extern "C" cudaError_t __wrap_cudaGraphInstantiate(cudaGraphExec_t* exec, cudaGraph_t graph, unsigned long long flags) {
+    if (fail_next_graph) {
+        fail_next_graph = false;
+        return cudaErrorMemoryAllocation;
+    }
+    return __real_cudaGraphInstantiate(exec, graph, flags);
+}
+#endif
 
 namespace {
 int failures = 0;
@@ -69,34 +85,44 @@ int main() {
         DecodeRequest r[2];
         r[0].tokens = t0, r[0].n_tokens = 1, r[0].pos = pos, r[0].next_token = &out0;
         r[1].tokens = t1, r[1].n_tokens = 1, r[1].pos = pos, r[1].next_token = &out1;
-        return a.decode_batch(peers, r, 2);
+        auto result = a.decode_batch(peers, r, 2);
+        if (!result.ok()) std::fprintf(stderr, "decode: %s\n", result.message.c_str());
+        return result;
     };
 
     // the card's free memory taken: a graph of this many launches cannot be instantiated
     std::vector<void*> hog;
-    for (size_t chunk = size_t(1) << 30; chunk >= (size_t(1) << 16); chunk >>= 1) {
-        void* p = nullptr;
-        while (cudaMalloc(&p, chunk) == cudaSuccess) hog.push_back(p);
-        (void) cudaGetLastError();
-    }
-    // A driver that pages device memory (Windows' WDDM) still builds such a graph on a full card: the no-memory path
-    // cannot be reached there
+#ifdef BASALT_WRAP_GRAPH_INSTANTIATE
+    if (basalt::platform::gpu_memory_pages()) {
+        std::printf("paged driver: injecting one graph instantiation allocation failure\n");
+        fail_next_graph = true;
+    } else
+#endif
     {
-        cudaStream_t probe;
-        cudaStreamCreate(&probe);
-        cudaGraph_t g = nullptr;
-        cudaGraphExec_t ex = nullptr;
-        cudaStreamBeginCapture(probe, cudaStreamCaptureModeThreadLocal);
-        for (int i = 0; i < kLaunches; ++i) touch<<<1, 1, 0, probe>>>(buf, i);
-        const bool built = cudaStreamEndCapture(probe, &g) == cudaSuccess && cudaGraphInstantiate(&ex, g, 0) == cudaSuccess;
-        if (ex) cudaGraphExecDestroy(ex);
-        if (g) cudaGraphDestroy(g);
-        cudaStreamDestroy(probe);
-        (void) cudaGetLastError();
-        if (built) {
-            for (void* p : hog) cudaFree(p);
-            std::printf("skip: this driver builds a %d-launch graph on a full card\n", kLaunches);
-            return 77;
+        for (size_t chunk = size_t(1) << 30; chunk >= (size_t(1) << 16); chunk >>= 1) {
+            void* p = nullptr;
+            while (cudaMalloc(&p, chunk) == cudaSuccess) hog.push_back(p);
+            (void) cudaGetLastError();
+        }
+        // A driver that pages device memory (Windows' WDDM) still builds such a graph on a full card: the no-memory path
+        // cannot be reached there
+        {
+            cudaStream_t probe;
+            cudaStreamCreate(&probe);
+            cudaGraph_t g = nullptr;
+            cudaGraphExec_t ex = nullptr;
+            cudaStreamBeginCapture(probe, cudaStreamCaptureModeThreadLocal);
+            for (int i = 0; i < kLaunches; ++i) touch<<<1, 1, 0, probe>>>(buf, i);
+            const bool built = cudaStreamEndCapture(probe, &g) == cudaSuccess && cudaGraphInstantiate(&ex, g, 0) == cudaSuccess;
+            if (ex) cudaGraphExecDestroy(ex);
+            if (g) cudaGraphDestroy(g);
+            cudaStreamDestroy(probe);
+            (void) cudaGetLastError();
+            if (built) {
+                for (void* p : hog) cudaFree(p);
+                std::printf("skip: this driver builds a %d-launch graph on a full card\n", kLaunches);
+                return 77;
+            }
         }
     }
     bool ok = true;
