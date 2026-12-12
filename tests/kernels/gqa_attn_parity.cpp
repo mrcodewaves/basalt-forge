@@ -1238,7 +1238,13 @@ int main(int argc, char** argv) {
         ck(cudaGetDevice(&dev), "device");
         ck(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev), "compute capability");
         const unsigned long long frozen_bw[4] = {0x430a8888287f57faull, 0xb6471ecdf9c79b73ull, 0x1c64ae81d108b6b5ull, 0x24e2ead0c780fabeull};
+        // normal_distribution draws depend on the C++ library. The libstdc++ reference was
+        // measured on sm_89 with the next-chunk fetch reverted (33c18815a).
+#if defined(__GLIBCXX__)
+        const unsigned long long frozen_ada[4] = {0xec78e5deba2e2dfbull, 0x493718b7e4c861d4ull, 0x8752e49cc5f0b348ull, 0xb0eaf8f13b4c89f0ull};
+#else
         const unsigned long long frozen_ada[4] = {0xe623cf95c7cf1db6ull, 0x4ef92fd5e661f377ull, 0x975a047781ba58c2ull, 0x2c965200ddb0e159ull};
+#endif
         const unsigned long long* frozen = major >= 9 ? frozen_bw : frozen_ada;
         std::printf("decode hashes: %016llx %016llx %016llx %016llx (dev %016llx)\n", hash[0], hash[1], hash[2], hash[3], hash_dev);
         bool frozen_ok = hash_dev == frozen[3];
