@@ -1605,7 +1605,7 @@ void dense_tc(int type, const void* w, const void* x, float* y, int n_in, int n_
         dense_sk(w, y, n_out, nullptr, nullptr, 0, x, n_in, ncols, stream);
         return;
     }
-    if (type == 8 && ncols > kMaxCols && dense_sk_q8_supported(n_in, ncols, n_out, 0, w, nullptr, x)) {
+    if (type == 8 && ncols > kMaxCols && tc_bulk_ok() && dense_sk_q8_supported(n_in, ncols, n_out, 0, w, nullptr, x)) {
         const DenseTcLayout lay = layout_of<8>(w, n_in, n_out);
         if (lay != DenseTcLayout::one || ncols > 16) {
             dense_sk_q8(lay, w, y, n_out, nullptr, nullptr, 0, x, n_in, ncols, stream);
@@ -1686,6 +1686,12 @@ void dense_tc_pair(int t0, const void* w0, float* y0, int n_out0, int t1, const 
                    const void* x_q8_1, int n_in, int ncols, void* stream) {
     if (t0 == kNativeI8Row && t1 == kNativeI8Row && dense_sk_supported(n_in, ncols, n_out0, n_out1, w0, w1, x_q8_1)) {
         dense_sk(w0, y0, n_out0, w1, y1, n_out1, x_q8_1, n_in, ncols, stream);
+        return;
+    }
+    // Both the Q8 wide kernel and the paired tile require bulk copies.
+    if (!tc_bulk_ok()) {
+        dense_tc(t0, w0, x_q8_1, y0, n_in, n_out0, ncols, stream);
+        dense_tc(t1, w1, x_q8_1, y1, n_in, n_out1, ncols, stream);
         return;
     }
     if (t0 == 8 && t1 == 8 && ncols > kMaxCols && dense_sk_q8_supported(n_in, ncols, n_out0, n_out1, w0, w1, x_q8_1)) {

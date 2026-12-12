@@ -723,7 +723,10 @@ __global__ __launch_bounds__(1024, 1) void combine_stream_down(Inputs o, const s
     const bool writer = lane == (int) blockIdx.x;
     // The routed experts' combine once a feature (the four stream groups read the same block output), every pick's
     // loads in flight together; the stream groups read it from shared memory.
-    __shared__ __align__(16) float formed[M == Mode::Parts ? Columns : 1][M == Mode::Parts ? G::kWidth : 4];
+    // The combined rows are consumed before the reduction barriers, well before codes are written.
+    // Reuse their storage so Parts fits the same shared-memory budget as the other modes.
+    static_assert(G::kWidth * sizeof(float) == G::kTotal);
+    auto* formed = reinterpret_cast<float (*)[G::kWidth]>(codes);
     if constexpr (M == Mode::Parts) {
         static_assert(G::kWidth == 2 * 1024);
 #pragma unroll
