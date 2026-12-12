@@ -1,5 +1,7 @@
 # SC117 Qwen4-35B-A3B on one RTX 4090
 
+[Follow-up decode optimizations and benchmark rerun](decode-rerun.md)
+
 2026-12-11 · WSL2 Ubuntu 24.04 · i9-14900K · GeForce RTX 4090 24 GiB, 450 W limit · NVIDIA 621.47
 
 Basalt Forge finished a 512-token answer to a fresh 36.9K-token prompt about **0.93 s sooner** than Strata with lookup disabled. Its median first token arrived 1.20 s sooner. Strata generated text faster and finished the short request about **0.21 s sooner**. These timings apply to this workload. A longer answer or a cached conversation changes the balance.
