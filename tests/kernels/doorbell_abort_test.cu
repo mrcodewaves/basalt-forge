@@ -175,6 +175,7 @@ int main() {
         watchdog.reset_bell();
         consume<<<1, 1, 0, stream>>>(device, seq);
         check(cudaGetLastError(), "launch payload consumer", host, stream);
+        (void) cudaStreamQuery(stream);   // submit before polling the mapped start word
         wait_for_consumer(*host, stream);
         std::this_thread::sleep_for(20us);
         const uint32_t pattern = 0x67420000u + i;

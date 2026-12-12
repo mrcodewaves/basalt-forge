@@ -553,8 +553,15 @@ bool finisher_tests(cudaStream_t) {
         const uint32_t e = ++r.epoch;
         rig_begin(r, e);
         wait_begun(r.h_begun, e);
-        if (variant == 0) { rig_finish(r); rig_snapshot(r); rig_rest(r); }
-        else if (variant <= 3) {
+        if (variant == 0) {
+            // Submit the finisher first, then its producer before any snapshot copies
+            // can block driver submission. The snapshot stays ordered only after the finisher.
+            rig_finish(r);
+            (void) cudaStreamQuery(r.sf);
+            rig_rest(r);
+            (void) cudaStreamQuery(r.sc);
+            rig_snapshot(r);
+        } else if (variant <= 3) {
             rig_rest(r);
             std::this_thread::sleep_for(std::chrono::microseconds(delays[variant - 1]));
             rig_finish(r);

@@ -318,6 +318,7 @@ int main() {
     pa.ptr = d_ptab; pa.lay = d_lay; pa.n_expert = NE; pa.k = KK; pa.n_embd = H; pa.n_ff = F; pa.steps = RINGS;
     pa.scratch = pscr; pa.arrive = parr; pa.diag_m = h_diag;
     if (!K::dec_moe_peer_launch(pa, pblocks, sp, false, true)) std::exit(2);
+    (void) cudaStreamQuery(sp);   // submit before ringing the peer from the host
     for (int s = 0; s < RINGS; ++s) {
         const Window& w = wins[(size_t) s];
         const int n = w.T * KK;

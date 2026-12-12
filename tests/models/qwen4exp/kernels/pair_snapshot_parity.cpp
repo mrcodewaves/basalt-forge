@@ -125,6 +125,7 @@ bool test_signal() {
         return false;
     cudaStream_t s = nullptr;
     if (!ck(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking), "stream")) return false;
+    *h_flag = 0;
     std::mt19937 rng(11);
     size_t bad = 0;
     const int rounds = 100;
@@ -141,6 +142,7 @@ bool test_signal() {
         l.n = 1;
         word_copy_list(l, s);
         signal_flag(d_flag, (uint32_t) r, s);
+        (void) cudaStreamQuery(s);   // submit before polling the mapped flag
         std::this_thread::sleep_for(std::chrono::microseconds(300));
         if (*(volatile uint32_t*) h_flag >= (uint32_t) r) { ++bad; std::fprintf(stderr, "flag raised before the gate\n"); }
         *(volatile uint32_t*) h_gate = 1;

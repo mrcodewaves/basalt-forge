@@ -1332,6 +1332,7 @@ int main(int argc, char** argv) {
                                         ck(cudaMemcpyAsync(dv[0].blob, h_blobs, blobs.size(), cudaMemcpyHostToDevice, sc), "blobs back");
                                         ck(cudaMemcpyAsync(d_lw, h_lw, 4, cudaMemcpyHostToDevice, sc), "word");
                                         ck(cudaEventRecord(e_word, sc), "event");
+                                        (void) cudaStreamQuery(sc);   // submit the copies before waiting on their consumer
                                     }
                                     ck(cudaStreamSynchronize(s0), "landed glue");
                                     ck(cudaStreamSynchronize(sc), "landed copies");
