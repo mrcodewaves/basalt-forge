@@ -3343,6 +3343,10 @@ void launch_gu(dim3 grid, cudaStream_t s, const unsigned long long* grp_ptr, con
 // through its generic path (not the n_ff 640 paths): n_ff 2304 of 256-value blocks, or NVFP4 at n_ff 1152 or 512.
 template<int TD>
 bool down_sub8(const NativeExpertLayout& L) {
+    if constexpr (TD == 12) {
+        static_assert(512 / Fmt<TD>::qk * Fmt<TD>::ipb == 32);
+        if (L.n_embd == 2048 && L.n_ff == 512) return true;
+    }
     if constexpr (TD == 40) return L.n_ff == 1152 || L.n_ff == 512;
     else if constexpr (TD == 8 || TD == 46) return L.n_ff == 1152 && L.n_embd == 2304;   // Q8_0 at 1152 x 2304: 144 calls
     else if constexpr (kDown40<TD> || TD == 42) return false;
@@ -3357,10 +3361,10 @@ void launch_down(dim3 grid, cudaStream_t s, const unsigned long long* grp_ptr, c
     else if (g_old_kernels) native_down_kernel<TD><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
     else if (!g_grouped_v1 && down_sub8<TD>(L)) {
         const dim3 g8((unsigned) ((L.n_embd + kDownSub8Rows - 1) / kDownSub8Rows), grid.y);
-        if constexpr (TD == 40) {
+        if constexpr (TD == 40 || TD == 12) {
             if (L.n_ff == 512) {   // 32 calls a row
-                if (dep) launch_dependent(native_down_sub8_kernel<40, true, 32>, g8, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
-                else native_down_sub8_kernel<40, false, 32><<<g8, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+                if (dep) launch_dependent(native_down_sub8_kernel<TD, true, 32>, g8, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+                else native_down_sub8_kernel<TD, false, 32><<<g8, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
                 return;
             }
         }
@@ -3768,6 +3772,31 @@ __global__ void __launch_bounds__(256) gelu_q8_1_entries_kernel(const float* __r
     }
 }
 
+// One warp computes both projections for one feature. The 32 warp leaders
+// supply one complete Q8_1 block, so the hidden rows never leave the CTA.
+__global__ void __launch_bounds__(1024) iq4_xs_gate_up_q8(
+        const unsigned long long* ptr, const int32_t* start, const int32_t* count,
+        const int32_t* tok, const block_q8_1* x, NativeExpertLayout L, block_q8_1* hq) {
+    constexpr int blocks = 2048 / Fmt<23>::qk;
+    constexpr int calls = blocks * Fmt<23>::ipb;
+    __shared__ float values[32];
+    const int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
+    const int row = blockIdx.x * 32 + warp;
+    for (int g = blockIdx.y; g < *count; g += gridDim.y) {
+        const auto* w = reinterpret_cast<const uint8_t*>(ptr[g]) + row * L.gu_row;
+        for (int e = start[g]; e < start[g + 1]; ++e) {
+            const int off[1] = {tok[e] * (2048 / 32)};
+            float gate[1], up[1];
+            row_dot_multi<23, 1, true, false, calls>(w, x, off, 1, blocks, lane, gate);
+            row_dot_multi<23, 1, true, false, calls>(w + L.up_off, x, off, 1, blocks, lane, up);
+            if (!lane) values[warp] = __fmul_rn(gate[0] / (1.0f + __expf(-gate[0])), up[0]);
+            __syncthreads();
+            if (!warp) q8_1_store(values[lane], hq, (long long) e * L.n_ff + blockIdx.x * 32 + lane);
+            __syncthreads();
+        }
+    }
+}
+
 enum class Act { Plain, Clamp, Softcap, Gelu };
 
 // native_expert_grouped's body; ACT selects the activation at compile time, so the plain instantiation is the original
@@ -3796,7 +3825,11 @@ void grouped_impl(const NativeExpertLayout& L, const unsigned long long* grp_ptr
     int64_t gy = (v1 || grid_groups <= 0 || grid_groups > cap_groups) ? cap_groups : grid_groups;
     if (chain && grid_groups <= 0 && g_dec_gy > 0 && gy > g_dec_gy) gy = g_dec_gy;
     const dim3 ggu((unsigned) ((2 * L.n_ff + GU_ROWS - 1) / GU_ROWS), (unsigned) gy);
-    if (g_exp_phase != 2) {
+    if (ACT == Act::Plain && !v1 && !g_old_kernels && g_exp_phase == 0 && L.gu_type == 23 &&
+        L.up_type == 23 && L.n_embd == 2048 && L.n_ff == 512 && cap_entries <= 8) {
+        iq4_xs_gate_up_q8<<<dim3((unsigned) L.n_ff / 32, (unsigned) gy), 1024, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, hq);
+        check("native_expert_grouped/iq4_xs_gate_up_q8");
+    } else if (g_exp_phase != 2) {
     if (L.up_type != L.gu_type) {   // a mixed layer: the gu2 rows only
         if (v1 || !g_gu2 || g_old_kernels || !gu2_usable(L)) {
             basalt::log::error("basalt", "native_expert_grouped: gate %d / up %d rows need the default kernels",

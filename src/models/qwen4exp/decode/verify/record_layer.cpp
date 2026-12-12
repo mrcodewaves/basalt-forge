@@ -360,6 +360,13 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         cudaStreamWaitEvent(sh_stream, v_.ev_fork_, 0);
         if (sh_read) cudaStreamWaitEvent(v_.sh_hi2_, v_.ev_fork_, 0);
     }
+    // The expert activation depends on the mixed row, not the router picks.
+    const bool early_act = sh_fork && !dm && n == 1 && N == 2048 && v_.tile_type(l) == 0 &&
+                           basalt::kernels::cpu::expert_layout().native && v_.ev_sh2_;
+    if (early_act) {
+        native_expert_act_rows(basalt::kernels::cpu::expert_layout().fmt[(size_t) l], xm, n, v_.nat_xq_, sh_stream);
+        cudaEventRecord(v_.ev_sh2_, sh_stream);
+    }
     // the window's rows routed in 2 launches (one router GEMV reading the weight once, one top-10) instead of 2
     // per token; every row's arithmetic is the single-token call's
     // the zero-doorbell graph's plan written by the router's own launch
@@ -513,7 +520,8 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     }
     // dm: the route kernel wrote nat_xq_ (q8_1 rows); a float-row layer's grouped call and a tile layer's gate/up read
     // mixed_, which stays live until post
-    if (dm || v_.tile_type(l) != 0) {}
+    if (early_act) cudaStreamWaitEvent(cs, v_.ev_sh2_, 0);
+    else if (dm || v_.tile_type(l) != 0) {}
     else if (basalt::kernels::cpu::expert_layout().native)
         native_expert_act_rows(basalt::kernels::cpu::expert_layout().fmt[(size_t) l], xm, n, v_.nat_xq_, cs);
     else

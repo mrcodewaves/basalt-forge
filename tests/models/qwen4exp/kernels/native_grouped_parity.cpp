@@ -822,6 +822,8 @@ int main(int argc, char** argv) {
             check(22, 20, 2560, 512, s, rng, 3);
         }
     }
+    check(23, 12, 2048, 512, s, rng, 2);   // IQ4_XS/Q4_K, 8-entry A3B decode
+    check(23, 12, 2048, 512, s, rng);
     if (do_bench) bench(s, rng, bo);
     std::printf("native_grouped_parity: %d failures\n", g_fail);
     cudaStreamDestroy(s);
