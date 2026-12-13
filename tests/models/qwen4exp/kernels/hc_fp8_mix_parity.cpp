@@ -39,15 +39,11 @@ struct Out {
 }  // namespace
 
 int main() {
-    {   // Ada fork: the encoded route needs TMA (sm_90+); the stream route covers T <= kStreamColumns only
-        int dev = 0, major = 0;
-        cudaGetDevice(&dev);
-        cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev);
-        if (major < 9) {
-            std::printf("hc_fp8_mix_parity: the encoded route needs TMA (sm_90+); the stream route covers T <= 2 only\n");
-            return 77;
-        }
-    }
+    int dev = 0;
+    cudaDeviceProp prop{};
+    if (cudaGetDevice(&dev) != cudaSuccess || cudaGetDeviceProperties(&prop, dev) != cudaSuccess ||
+        prop.major * 10 + prop.minor < 89)
+        return 77;
     std::mt19937 rng(7u);
     std::normal_distribution<float> nd(0.f, 1.f);
     auto codes = [&](size_t n) {

@@ -1840,6 +1840,38 @@ target_include_directories(hc_read_ada_parity PRIVATE ${_gpu_include_directories
 target_link_libraries(hc_read_ada_parity PRIVATE model_qwen4exp_kernels ${_gpu_runtime_target})
 basalt_gpu_test(NAME hc_read_ada_parity COMMAND hc_read_ada_parity 3)
 set_tests_properties(hc_read_ada_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
+add_executable(hc_fp8_mix_short_parity tests/models/qwen4exp/kernels/hc_fp8_mix_short_parity.cu)
+set_target_properties(hc_fp8_mix_short_parity PROPERTIES CUDA_ARCHITECTURES ${BASALT_CUDA_ARCHS_A})
+target_include_directories(hc_fp8_mix_short_parity PRIVATE ${_gpu_include_directories})
+target_link_libraries(hc_fp8_mix_short_parity PRIVATE model_qwen4exp_hc_fp8_mix $<LINK_ONLY:kernels> platform ${_gpu_runtime_target})
+basalt_gpu_test(NAME hc_fp8_mix_short_parity COMMAND hc_fp8_mix_short_parity)
+set_tests_properties(hc_fp8_mix_short_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+
+add_executable(qsa_union_ada_parity tests/models/qwen4exp/kernels/qsa_union_ada_parity.cpp)
+target_include_directories(qsa_union_ada_parity PRIVATE ${_gpu_include_directories})
+target_link_libraries(qsa_union_ada_parity PRIVATE model_qwen4exp_kernels platform ${_gpu_runtime_target})
+basalt_gpu_test(NAME qsa_union_ada_parity COMMAND qsa_union_ada_parity)
+set_tests_properties(qsa_union_ada_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+
+basalt_gpu_test(NAME qsa_union_ada_parity_allsplit COMMAND qsa_union_ada_parity allsplit)
+set_tests_properties(qsa_union_ada_parity_allsplit PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+
+add_executable(qsa_sel_ada_parity tests/models/qwen4exp/kernels/qsa_sel_ada_parity.cpp)
+target_include_directories(qsa_sel_ada_parity PRIVATE ${_gpu_include_directories})
+target_link_libraries(qsa_sel_ada_parity PRIVATE model_qwen4exp_kernels platform ${_gpu_runtime_target})
+basalt_gpu_test(NAME qsa_sel_ada_parity COMMAND qsa_sel_ada_parity)
+set_tests_properties(qsa_sel_ada_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+
+add_executable(qsa_attn_bench tests/models/qwen4exp/kernels/qsa_attn_bench.cpp)
+target_include_directories(qsa_attn_bench PRIVATE ${_gpu_include_directories})
+target_link_libraries(qsa_attn_bench PRIVATE model_qwen4exp_kernels platform ${_gpu_runtime_target})
+
+add_executable(hc_window_read_parity tests/models/qwen4exp/kernels/hc_window_read_parity.cpp)
+target_include_directories(hc_window_read_parity PRIVATE ${_gpu_include_directories})
+target_link_libraries(hc_window_read_parity PRIVATE model_qwen4exp_kernels platform ${_gpu_runtime_target})
+basalt_gpu_test(NAME hc_window_read_parity COMMAND hc_window_read_parity)
+set_tests_properties(hc_window_read_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+
 add_executable(hc_fp8_mix_parity tests/models/qwen4exp/kernels/hc_fp8_mix_parity.cpp)
 target_include_directories(hc_fp8_mix_parity PRIVATE ${_gpu_include_directories})
 target_link_libraries(hc_fp8_mix_parity PRIVATE model_qwen4exp_kernels ${_gpu_runtime_target})
@@ -2820,6 +2852,11 @@ if(BUILD_TESTING)
   endif()
 endif()
 if(BUILD_TESTING)
+  add_executable(moe_mmq_ada_test tests/models/qwen4exp/prefill/moe_mmq_ada_test.cpp)
+  target_link_libraries(moe_mmq_ada_test PRIVATE mmq ${_gpu_runtime_target})
+  basalt_gpu_test(NAME moe_mmq_ada_test COMMAND moe_mmq_ada_test)
+  set_tests_properties(moe_mmq_ada_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+
   # NVFP4 experts through MMQ (tile loader, per-16-scale dot, scale tail in SwiGLU) against CPU references, with a
   # microbench line
   add_executable(prefill_mmq_nvfp4_test tests/cuda/prefill_mmq_nvfp4_test.cpp)

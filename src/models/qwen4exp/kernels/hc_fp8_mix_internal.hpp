@@ -11,7 +11,11 @@ constexpr int kDownParts = 16;            // the down product's K segments, an E
 constexpr int kStreamColumns = kHcFp8StreamColumns;   // the widest window the dispatch sends to the stream route
 constexpr int kStreamKernelColumns = 2;   // the widest window the stream route's kernels take
 
+constexpr int kShortColumns = 8;
+
 enum class Route {
+    Short,          // Ada short window (up to 64 for parity tests)
+    Tiled,          // Ada stream fallback at any window width
     Stream,         // up to kStreamKernelColumns tokens
     Encoded,        // the dispatch's encoded route: down_small a programmatic dependent of the combine
     EncodedPlain,   // down_small a plain launch after the combine

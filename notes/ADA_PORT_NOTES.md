@@ -836,3 +836,28 @@ review, the host build and the PR's CI:
 Verified: builds sm_89 qwen4exp with `BUILD_TESTING=ON` (basalt + basalt-bench), ctest cpu labels pass, and the
 Qwen4-35B-A3B-Unbound v1.2 pack serves (session ready + a completed chat completion). The PR's CI caught the
 two #177-D kernels and the dead workflow tests; both are fixed and pushed, and the PR's CI is now green.
+
+## 2026-12-12: Qwen4 FP8 decode and prompt processing on sm_89
+
+Adapted from [YonVanom/basalt-ada at 37c63959](https://github.com/YonVanom/basalt-ada/tree/37c63959d717934cc8b20049a22804a5730d1083) under MIT. See THIRD_PARTY_LICENSES and the [run records](../docs/forge/README.md).
+
+- **FP8 hyper-connections.** The grouped reader in `fused_gr.cu` requires equal weights and epsilon, matching
+  write mode, fixed row strides and disjoint ranges except for exact in-place residuals. Other layouts use
+  sequential reads. The MTP final mixer can use the same reader. The main verifier already passes whole windows
+  on its fused path. `BASALT_HC_WINDOW=token` forces sequential calls in the grouped reader only.
+- **Up to eight columns**, `hc_fp8_short.cuh` combines and encodes, multiplies down with a last-CTA segment
+  reduction, then multiplies up with quantization and the mix. A warp accumulates a complete segment in Forge's
+  existing MMA order. Independently summing rounded subproducts could change the results. Each graph scratch slot
+  has its own resettable counters. `BASALT_HC_READ=old` selects the previous tiled stream path, which remains the
+  path for wider windows. No TMA on sm_89. The HC8 packs still take their own kernels.
+- **NVFP4 prompt experts.** The MMQ gate/up product can address the original token's quantized row through the
+  routing table. FP16 input can go straight to quantization. Compatible SwiGLU results are packed directly for
+  the down product. Keep the original MXFP8 branch and the conventional path for unsupported layouts.
+  `BASALT_ADA_MMQ=0` disables the new MMQ path at process startup.
+- **Prompt selection.** Pooled keys rounded to BF16 and group maxima narrow the search. Scratch room and
+  supported geometry bound the grouped route. `BASALT_QSA_ADA_SEL=old` selects the previous implementation.
+- **INT8 attention.** Tiles too wide for union attention can unpack codes into registers in the aligned split
+  kernel. `BASALT_QSA_ADA_ATTN=old` selects the previous split kernel. Other KV formats keep their dispatch.
+
+Use comparison switches before startup. CUDA graphs capture the selected launches. Leave Forge's NVFP4
+decode expert arithmetic and scheduling enabled. The earlier alternative expert experiment changed scores.

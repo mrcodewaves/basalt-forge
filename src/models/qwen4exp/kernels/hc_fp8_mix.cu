@@ -6,7 +6,9 @@
 // CUDA cores, so a token's bits would depend on its window's size.
 //
 // The matrices are the pack's hc_fp8 copies (E4M3 codes, one BF16 scale a row, rounded once from the checkpoint's BF16).
-// The chain at m tokens:
+// On Ada, up to eight tokens use combine_short_ada, down_short_ada and up_short_ada.
+// Wider windows use the stream route tiled for the device's shared memory.
+// The original TMA-device chain at m tokens:
 //   m <= 2:   combine_stream_down (the encoded route's combine, codes, down product and SiLU in one kernel) +
 //             grouped_up_kernel quantizing the rank vector itself: the same bits as the route below
 //   m > 2:    combine_stream_encode (R', the norms, E4M3 codes per K segment, injection dots) + down_small (TMA) +
@@ -65,6 +67,7 @@ struct Inputs {
     const float* w_norm;    // [4H], (1 + w)
     float epsilon;
     int columns;
+    const std::uint8_t* prefetch = nullptr;
 };
 
 __device__ __forceinline__ float gate_of(const Inputs& o, int row) { return 2.F * sigmoid(o.inj_prev[row] * .25F); }
@@ -227,7 +230,7 @@ struct A8UpEpilogue {
     };
 
     template <class S>
-    static constexpr int kSharedBytes = S::kBlockRows * S::kBlockTokens * 4;
+    __device__ static constexpr int shared_bytes() { return S::kBlockRows * S::kBlockTokens * sizeof(float); }
 
     template <int Tokens>
     __device__ static int at(int r, int t) {
@@ -399,7 +402,7 @@ __global__ __launch_bounds__(256) void combine_stream_encode(Inputs o, const Bf*
 template <class Sg, int Columns>
 struct SmallDownSchedule : Fp8A8TmaMmaSchedule<Columns, Sg::kSmallRows, 128, Columns / 16, Sg::kSmallRows / 16,
                                                Sg::kSegmentK / 128, 1> {
-    static constexpr std::size_t kPartialBytes = std::size_t(Sg::kRank) * Sg::kSegmentPartitions * Columns * sizeof(float);
+    [[maybe_unused]] static constexpr std::size_t kPartialBytes = std::size_t(Sg::kRank) * Sg::kSegmentPartitions * Columns * sizeof(float);
 };
 
 // Every CTA owns one fixed row/K partition and publishes raw FP32 partials.  The first stages' weight tiles are requested
@@ -544,7 +547,7 @@ __global__ __launch_bounds__(128, 2) void grouped_up_kernel(const std::uint8_t* 
     constexpr int Rows = S::kBlockRows, Group = Sg::kUpGroup, Groups = Sg::kRank / Group;
     constexpr int Threads = S::kThreads;
     static_assert(Sg::kRank % Group == 0);
-    static_assert(A8UpEpilogue<>::template kSharedBytes<S> <= S::kScaleOffset);
+    static_assert(A8UpEpilogue<>::template shared_bytes<S>() <= S::kScaleOffset);
     auto* shared = shared_storage<S::kSharedBytes>();
     auto* x = shared;
     auto* w = x + S::kStages * Tokens * Group;
@@ -842,6 +845,8 @@ __global__ __launch_bounds__(1024, 1) void combine_stream_down(Inputs o, const s
     }
 }
 
+#include "hc_fp8_short.cuh"
+
 // ---- scratch, registry, dispatch ----------------------------------------------------------------------------------
 
 struct Scratch {
@@ -850,13 +855,18 @@ struct Scratch {
     float* partials;
     Bf* normalized;        // [m][4H]
     float* staged;         // [m][4H] (stream route)
+    float* values;         // the short read's FP32 rank vectors, kLatentReplicas copies of [m][R]
+    unsigned* counters;    // the short read's tickets, [column tile][row block]
 };
 constexpr std::size_t kCodesBytes = (std::size_t) kMaxColumns * G::kTotal;
 constexpr std::size_t kControlBytes = (std::size_t) kMaxColumns * (16 * 5 + 1) * 4;
 constexpr std::size_t kPartialBytes = (std::size_t) G::kRank * 16 * kMaxColumns * sizeof(float);   // 16 K segments
 constexpr std::size_t kNormalizedBytes = (std::size_t) kMaxColumns * G::kTotal * 2;
 constexpr std::size_t kStagedBytes = (std::size_t) 4 * G::kTotal * 4;
-constexpr std::size_t kSlotBytes = kCodesBytes + kControlBytes + kPartialBytes + kNormalizedBytes + kStagedBytes;
+constexpr std::size_t kValuesBytes = kLatentReplicas * kLatentStride * sizeof(float);   // the rank vector's copies
+constexpr std::size_t kCounterBytes = (std::size_t) kShortMaxColumns / kShortTile * kShortRowBlocks * sizeof(unsigned);
+constexpr std::size_t kSlotBytes =
+    kCodesBytes + kControlBytes + kPartialBytes + kNormalizedBytes + kStagedBytes + kValuesBytes + kCounterBytes;
 constexpr int kSlots = 2;
 
 struct Fp8Copy {
@@ -874,7 +884,13 @@ char* scratch_base(bool allocate) {
     cudaGetDevice(&dev);
     std::lock_guard<std::mutex> lock(g_mu);
     char*& base = g_scratch[dev];
+    const bool fresh = base == nullptr && allocate;
     if (base == nullptr && allocate && cudaMalloc(&base, kSlots * kSlotBytes) != cudaSuccess) base = nullptr;
+    // the short read's ticket counters start at zero (each reduction's last CTA zeroes its own again)
+    if (fresh && base != nullptr) {
+        FP8_TMA_CUDA_CHECK(cudaMemset(base, 0, kSlots * kSlotBytes));
+        FP8_TMA_CUDA_CHECK(cudaDeviceSynchronize());
+    }
     if (base == nullptr) {
         basalt::log::error("basalt", "hc read: no VRAM for the reads' scratch on CUDA%d", dev);
         std::abort();
@@ -890,6 +906,9 @@ Scratch scratch_at(int slot) {
     s.partials = reinterpret_cast<float*>(p + kCodesBytes + kControlBytes);
     s.normalized = reinterpret_cast<Bf*>(p + kCodesBytes + kControlBytes + kPartialBytes);
     s.staged = reinterpret_cast<float*>(p + kCodesBytes + kControlBytes + kPartialBytes + kNormalizedBytes);
+    s.values = reinterpret_cast<float*>(p + kCodesBytes + kControlBytes + kPartialBytes + kNormalizedBytes + kStagedBytes);
+    s.counters = reinterpret_cast<unsigned*>(p + kCodesBytes + kControlBytes + kPartialBytes + kNormalizedBytes +
+                                             kStagedBytes + kValuesBytes);
     return s;
 }
 
@@ -1040,6 +1059,60 @@ void launch_encoded(const Read& r, Mode mode, Scratch s, cudaStream_t stream, bo
                                         (const float*) nullptr, (const float*) nullptr, (float*) nullptr));
 }
 
+void launch_short(const Read& r, Mode mode, Scratch s, cudaStream_t stream) {
+    const int m = r.in.columns;
+    if (m > kShortMaxColumns) {
+        basalt::log::error("basalt", "hc read: the short read takes at most %d tokens (%d)", kShortMaxColumns, m);
+        std::abort();
+    }
+    with_mode(mode, [&]<Mode M>() {
+        const auto submit = [&]<bool Inject>() {
+            with_segments(m, [&]<class Sg, int>() {
+                // the caller's PdlScope says whether the read follows a kernel (and takes its plain launch here)
+                launch_pdl(combine_short_ada<Sg, M, Inject>, dim3(m * G::kStreams + kShortCombinePrefetchCtas), dim3(256), 0,
+                           stream, r.in, r.inject, s.codes, s.controls, s.normalized, r.up.codes);
+                FP8_TMA_CUDA_CHECK(cudaGetLastError());
+            });
+        };
+        if (r.inject != nullptr)
+            submit.template operator()<true>();
+        else
+            submit.template operator()<false>();
+    });
+    using Sg = Segment<16, 16>;
+    {
+        using D = DownShort<Sg>;
+        constexpr auto kernel = down_short_ada<Sg>;
+        const int bytes = prepare_shared<D::kSharedBytes, kernel, true>();
+        const dim3 grid(G::kRank / D::kRows * Sg::kSegmentPartitions, div_up(m, D::kColumns));
+        kernel<<<grid, D::kThreads, bytes, stream>>>(s.codes, r.down.codes, reinterpret_cast<const Bf*>(r.down.scales),
+                                                     s.controls, m, s.partials, s.values, r.inject_out, s.counters);
+        FP8_TMA_CUDA_CHECK(cudaGetLastError());
+    }
+    {
+        using S = GroupedUpSchedule<Sg, 16>;
+        const auto submit = [&]<int PerWarp>() {
+            constexpr auto kernel = up_short_ada<Sg, 16, PerWarp>;
+            const int bytes = prepare_shared<UpShort<Sg, 16>::kSharedBytes, kernel>();
+            kernel<<<dim3(G::kTotal / S::kBlockRows, (unsigned) div_up(m, 16)), S::kThreads, bytes, stream>>>(
+                s.values, r.up.codes, reinterpret_cast<const Bf*>(r.up.scales), UpOutput{s.normalized, r.mixed, m});
+            FP8_TMA_CUDA_CHECK(cudaGetLastError());
+        };
+        if (m <= 4)   // a warp quantizes one column of the tile
+            submit.template operator()<1>();
+        else if (m <= 8)
+            submit.template operator()<2>();
+        else
+            submit.template operator()<4>();
+    }
+}
+
+// BASALT_HC_READ=old: the existing tiled stream route.
+bool short_read_off() {
+    const char* e = std::getenv("BASALT_HC_READ");
+    return e != nullptr && e[0] == 'o';
+}
+
 // The read's copies and inputs (false: w_down or w_up has no copy); an invalid read aborts.
 bool prepare_read(const HcFusedArgs& a, Read& r, Mode& mode) {
     {
@@ -1056,6 +1129,7 @@ bool prepare_read(const HcFusedArgs& a, Read& r, Mode& mode) {
         std::abort();
     }
     r.in = Inputs{a.R, a.R_out, a.bo_prev, a.c_parts, a.c_w, a.c_shared, a.c_k, a.inj_prev, a.w_norm, a.eps, a.T};
+    r.in.prefetch = r.down.codes;
     r.inject = reinterpret_cast<const Bf*>(a.w_inject);
     r.inject_out = a.w_inject != nullptr ? a.inject_out : nullptr;
     r.mixed = a.mixed;
@@ -1113,37 +1187,44 @@ int stream_tile_max() {
     return tile;
 }
 
+static bool read_tiled(const HcFusedArgs& a, cudaStream_t stream) {
+    const Scratch s = scratch();
+    const int tile = stream_tile_max();
+    for (int t0 = 0; t0 < a.T; t0 += tile) {
+        const int m = std::min(tile, a.T - t0);
+        HcFusedArgs b = a;
+        b.T = m;
+        auto at = [&](auto*& p, size_t per) { if (p != nullptr) p += (size_t) t0 * per; };
+        at(b.R, G::kTotal);
+        at(b.R_out, G::kTotal);
+        at(b.bo_prev, G::kWidth);
+        at(b.inj_prev, G::kStreams);
+        at(b.c_parts, (size_t) a.c_k * G::kWidth);
+        at(b.c_w, (size_t) a.c_k);
+        at(b.c_shared, G::kWidth);
+        at(b.lo, G::kRank);
+        at(b.rs, G::kStreams);
+        at(b.inject_out, G::kStreams);
+        at(b.mixed, G::kWidth);
+        at(b.xn, G::kTotal);
+        Read rt{};
+        Mode mt{};
+        if (!prepare_read(b, rt, mt)) return false;
+        launch_stream(rt, mt, s, stream);
+    }
+    return true;
+}
+
 bool hc_fp8_mix_read(const HcFusedArgs& a, void* stream_) {
     const cudaStream_t stream = (cudaStream_t) stream_;
     if (!tma_device()) {
-        // Ada fork: the encoded route's down product is TMA-based (sm_90+), so below that the stream route carries
-        // the whole window instead - in tiles combine_stream_down is built for (up to 4 tokens, bounded by the
-        // device's shared memory).  PDL is a no-op on 8.9, so the tiles order the stream and the scratch is reused
-        // between them safely; a token's bits do not depend on its tile (the route's invariant).  Each tile's
-        // prepare_read validates the window and the pack's two FP8 copies, so a missing copy still refuses here.
-        const Scratch s = scratch();
-        const int tile = stream_tile_max();
-        for (int t0 = 0; t0 < a.T; t0 += tile) {
-            const int m = std::min(tile, a.T - t0);
-            HcFusedArgs b = a;
-            b.T = m;
-            auto at = [&](auto*& p, size_t per) { if (p != nullptr) p += (size_t) t0 * per; };
-            at(b.R, G::kTotal);
-            at(b.R_out, G::kTotal);
-            at(b.bo_prev, G::kWidth);
-            at(b.inj_prev, G::kStreams);
-            at(b.c_parts, (size_t) a.c_k * G::kWidth);
-            at(b.c_w, (size_t) a.c_k);
-            at(b.c_shared, G::kWidth);
-            at(b.lo, G::kRank);
-            at(b.rs, G::kStreams);
-            at(b.inject_out, G::kStreams);
-            at(b.mixed, G::kWidth);
-            at(b.xn, G::kTotal);
-            Read rt{};
-            Mode mt{};
-            if (!prepare_read(b, rt, mt)) return false;
-            launch_stream(rt, mt, s, stream);
+        if (a.T <= hi::kShortColumns && !short_read_off()) {
+            Read r{};
+            Mode mode{};
+            if (!prepare_read(a, r, mode)) return false;
+            launch_short(r, mode, scratch(), stream);
+        } else if (!read_tiled(a, stream)) {
+            return false;
         }
         if (a.xq != nullptr) native_quantize_q8_1(a.mixed, a.xq, a.n_embd, a.T, stream);
         FP8_TMA_CUDA_CHECK(cudaGetLastError());
@@ -1166,11 +1247,14 @@ namespace hc_fp8_mix_internal {
 
 bool read_on(const HcFusedArgs& a, Route route, void* stream_) {
     const cudaStream_t stream = (cudaStream_t) stream_;
+    if (route == Route::Tiled) return read_tiled(a, stream);
     Read r{};
     Mode mode{};
     if (!prepare_read(a, r, mode)) return false;
     const Scratch s = scratch();
-    if (route == Route::Stream)
+    if (route == Route::Short)
+        launch_short(r, mode, s, stream);
+    else if (route == Route::Stream)
         launch_stream(r, mode, s, stream);
     else
         launch_encoded(r, mode, s, stream, route == Route::Encoded);

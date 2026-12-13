@@ -165,80 +165,122 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
     // allows: the scores scratch (sel_batch rows of max_blocks) holds proportionally more queries a call, so a short
     // context scores and selects wide windows (full grids, few launches) where a long one keeps its rows.  Every
     // kernel takes the row stride as a parameter and writes only below the query's own block count: the ids do not change.
-    int64_t sel_win = m.sel_batch, sel_stride = m.max_blocks;
-    if (basalt::kernels::qsa_block_scores_bf16_ready(s)) {
-        const int64_t cols = std::min<int64_t>(m.max_blocks, (tp_nbid + 2 + 63) / 64 * 64);
-        // a window's scores stay in the L2 between the scorer and the select (96 MB on the 5090)
-        constexpr int64_t kWindowScoreBytes = 24ll << 20;
-        const int64_t rows = std::min((m.sel_batch * m.max_blocks) / cols, kWindowScoreBytes / (cols * 4)) / 256 * 256;
-        if (rows > m.sel_batch) {
-            sel_win = std::min<int64_t>(rows, 4096);
-            sel_stride = cols;
-        }
-    }
-    for (int64_t t0 = 0; t0 < T; t0 += sel_win) {
-        const int64_t nb = std::min(sel_win, T - t0);
-        const int32_t* steps0 = m.steps_dev + t0 * basalt::kernels::kStepCount;
-        // the grid reaches the batch's last query's n_bid (they rise with the position)
-        const int64_t active = (int64_t) m.steps_host[(size_t) ((t0 + nb - 1) * basalt::kernels::kStepCount +
-                                                                basalt::kernels::kStepNBid)] + 1;
-        // the scores in BF16 MMA (NInfer's indexer scorer); a card without tensor cores keeps the FP32 scorers
-        const bool bf_call = basalt::kernels::qsa_block_scores_bf16(st.idx_pooled, st.idx_pooled_stride, st.idx_dead, m.q_idx + t0 * IDXQ,
-                                                                    steps0, nb, sel_stride, s, m.sel_scores, m.cs,
-                                                                    active);
-        if (!bf_call && !tp_tried) {
-            tp_tried = true;
-            tp_ok = !tp_off && IDXD == 128 && tp_nbid + 1 >= tp::kMinBlocks &&
-                    basalt::kernels::qsa_two_pass_keys(st.idx_pooled, st.idx_pooled_stride, tp_nbid, m.sel_batch, sel_stride, m.attn,
-                                                       tp_bytes, m.cs);
-        }
-        const bool tp_call = !bf_call && tp_ok && active >= tp::kMinBlocks &&
-                             basalt::kernels::qsa_block_scores_two_pass(st.idx_pooled, st.idx_pooled_stride, st.idx_dead, m.q_idx + t0 * IDXQ,
-                                                                        steps0, nb, m.sel_batch, sel_stride, s,
-                                                                        m.sel_scores, m.attn, tp_bytes, m.cs, active);
-        // the scores on tensor cores (3xTF32: FP32-level, not bitwise)
-        if (!bf_call && !tp_call && !basalt::kernels::qsa_block_scores_tc(st.idx_pooled, st.idx_pooled_stride, st.idx_dead, m.q_idx + t0 * IDXQ,
-                                                                         steps0, nb, sel_stride, s, m.sel_scores,
-                                                                         m.cs, active))
-            basalt::kernels::qsa_block_scores(st.idx_pooled, st.idx_pooled_stride, st.idx_dead, m.q_idx + t0 * IDXQ, steps0, nb,
-                                              sel_stride, s, m.sel_scores, m.cs, active);
-        // the partitioned radix select (NInfer's) where m.attn is free (not the two-pass scores' scratch), at every
-        // depth (the layout gives m.attn the room of its candidates); the same ids
-        if (!(bf_call && basalt::kernels::qsa_block_topk_part(m.sel_scores, steps0, nb, sel_stride, m.cap, s,
-                                                              m.sel_ids + t0 * m.cap, m.attn, tp_bytes, m.cs, active)))
-            basalt::kernels::qsa_block_topk(m.sel_scores, steps0, nb, sel_stride, m.cap, s,
-                                            m.sel_ids + t0 * m.cap, m.cs, active);
-        if (tp_call && tp_check) {
-            // this stage's own buffers, on its own card (a layer split runs one Prefill per card), freed with m.owned
-            if (m.tp_ref_sc == nullptr) {
-                float* sc = nullptr;
-                int32_t* ids = nullptr;
-                const bool ok =
-                    cudaMalloc((void**) &sc, (size_t) m.sel_batch * (size_t) m.max_blocks * sizeof(float)) == cudaSuccess &&
-                    cudaMalloc((void**) &ids, (size_t) m.sel_batch * (size_t) m.cap * sizeof(int32_t)) == cudaSuccess;
-                if (sc) m.owned.push_back(sc);
-                if (ids) m.owned.push_back(ids);
-                if (!ok) {
-                    err = "qsa_two_pass_check: no room for its buffers";
-                    return false;
-                }
-                m.tp_ref_sc = sc;
-                m.tp_ref_ids = ids;
-            }
-            float* const ref_sc = m.tp_ref_sc;
-            int32_t* const ref_ids = m.tp_ref_ids;
-            if (!basalt::kernels::qsa_block_scores_tc(st.idx_pooled, st.idx_pooled_stride, st.idx_dead, m.q_idx + t0 * IDXQ, steps0, nb,
-                                                      m.max_blocks, s, ref_sc, m.cs, active)) {
-                err = "qsa_two_pass_check: the tensor-core scorer did not run";
+    // Ada (YonVanom a949b625): the pooled keys rounded to BF16 once, the BF16 scores with each query's
+    // 8- and 64-block group maxima, then the top-k through the groups (qsa_block_topk_groups: the ids of
+    // qsa_block_topk_part, cell for cell). The scores scratch holds the BF16 keys, then a window's rows and its group
+    // maxima; the rows are read only where the groups lead, so the windows are as large as it holds (the scorer reads
+    // every key once a window). BASALT_QSA_ADA_SEL=old (read at each call) runs the path below.
+    const char* ada_sel_env = std::getenv("BASALT_QSA_ADA_SEL");
+    bool ada_sel = !(ada_sel_env && std::strcmp(ada_sel_env, "old") == 0) && tp_nbid + 1 <= basalt::kernels::kQsaGroupsMaxBlocks &&
+                   basalt::kernels::qsa_block_scores_bf16_ready(s);
+    if (ada_sel) {
+        const int64_t stride = (std::min<int64_t>(m.max_blocks, tp_nbid + 2) + 63) / 64 * 64;
+        const uint64_t room = (uint64_t) m.sel_batch * (uint64_t) m.max_blocks * sizeof(float);
+        const uint64_t key_bytes = (basalt::kernels::qsa_pooled_bf16_bytes(tp_nbid) + 255) / 256 * 256;
+        const uint64_t per_row = (uint64_t) stride * sizeof(float) + basalt::kernels::qsa_block_groups_bytes(1, stride);
+        const int64_t win = room > key_bytes ? std::min<int64_t>((int64_t) ((room - key_bytes) / per_row) / 32 * 32,
+                                                                 ((int64_t) T + 31) / 32 * 32)
+                                             : 0;
+        uint16_t* keys16 = reinterpret_cast<uint16_t*>(m.sel_scores);
+        float* rows = reinterpret_cast<float*>(reinterpret_cast<uint8_t*>(m.sel_scores) + (win ? key_bytes : 0));
+        uint32_t* groups = reinterpret_cast<uint32_t*>(rows + win * stride);
+        // the keys every window reads (blocks below the chunk's last n_bid: complete, final); FP32 staging otherwise
+        ada_sel = win >= 32;
+        if (ada_sel && !basalt::kernels::qsa_pooled_bf16(st.idx_pooled, st.idx_pooled_stride, tp_nbid, s, keys16, m.cs))
+            keys16 = nullptr;
+        for (int64_t t0 = 0; ada_sel && t0 < T; t0 += win) {
+            const int64_t nb = std::min(win, T - t0);
+            const int32_t* steps0 = m.steps_dev + t0 * basalt::kernels::kStepCount;
+            const int64_t active = (int64_t) m.steps_host[(size_t) ((t0 + nb - 1) * basalt::kernels::kStepCount +
+                                                                    basalt::kernels::kStepNBid)] + 1;
+            // both refuse only before a first window (geometry, room): a later window runs as the first did
+            ada_sel = basalt::kernels::qsa_block_scores_bf16_groups(st.idx_pooled, st.idx_pooled_stride, keys16,
+                                                                    m.q_idx + t0 * IDXQ, steps0, nb, stride, s, rows,
+                                                                    groups, m.cs, active) &&
+                      basalt::kernels::qsa_block_topk_groups(rows, groups, steps0, nb, stride, m.cap, s,
+                                                             m.sel_ids + t0 * m.cap, m.cs, active);
+            if (!ada_sel && t0 > 0) {
+                err = "prefill: the Ada block selection refused a window after the first";
                 return false;
             }
-            basalt::kernels::qsa_block_topk(ref_sc, steps0, nb, m.max_blocks, m.cap, s, ref_ids, m.cs, active);
-            if (!basalt::kernels::qsa_two_pass_check(m.sel_scores, m.sel_ids + t0 * m.cap, ref_sc, ref_ids, steps0, nb,
-                                                     m.sel_batch, m.max_blocks, m.cap, m.attn, m.cs)) {
-                static std::atomic<bool> said{false};
-                if (!said.exchange(true))
-                    basalt::log::warn("basalt prefill", "qsa_two_pass_check: %lld blocks are too many to check",
-                                      (long long) m.max_blocks);
+        }
+    }
+    if (!ada_sel) {
+        int64_t sel_win = m.sel_batch, sel_stride = m.max_blocks;
+        if (basalt::kernels::qsa_block_scores_bf16_ready(s)) {
+            const int64_t cols = std::min<int64_t>(m.max_blocks, (tp_nbid + 2 + 63) / 64 * 64);
+            // a window's scores stay in the L2 between the scorer and the select (96 MB on the 5090)
+            constexpr int64_t kWindowScoreBytes = 24ll << 20;
+            const int64_t rows = std::min((m.sel_batch * m.max_blocks) / cols, kWindowScoreBytes / (cols * 4)) / 256 * 256;
+            if (rows > m.sel_batch) {
+                sel_win = std::min<int64_t>(rows, 4096);
+                sel_stride = cols;
+            }
+        }
+        for (int64_t t0 = 0; t0 < T; t0 += sel_win) {
+            const int64_t nb = std::min(sel_win, T - t0);
+            const int32_t* steps0 = m.steps_dev + t0 * basalt::kernels::kStepCount;
+            // the grid reaches the batch's last query's n_bid (they rise with the position)
+            const int64_t active = (int64_t) m.steps_host[(size_t) ((t0 + nb - 1) * basalt::kernels::kStepCount +
+                                                                    basalt::kernels::kStepNBid)] + 1;
+            // the scores in BF16 MMA (NInfer's indexer scorer); a card without tensor cores keeps the FP32 scorers
+            const bool bf_call = basalt::kernels::qsa_block_scores_bf16(st.idx_pooled, st.idx_pooled_stride, st.idx_dead, m.q_idx + t0 * IDXQ,
+                                                                        steps0, nb, sel_stride, s, m.sel_scores, m.cs,
+                                                                        active);
+            if (!bf_call && !tp_tried) {
+                tp_tried = true;
+                tp_ok = !tp_off && IDXD == 128 && tp_nbid + 1 >= tp::kMinBlocks &&
+                        basalt::kernels::qsa_two_pass_keys(st.idx_pooled, st.idx_pooled_stride, tp_nbid, m.sel_batch, sel_stride, m.attn,
+                                                           tp_bytes, m.cs);
+            }
+            const bool tp_call = !bf_call && tp_ok && active >= tp::kMinBlocks &&
+                                 basalt::kernels::qsa_block_scores_two_pass(st.idx_pooled, st.idx_pooled_stride, st.idx_dead, m.q_idx + t0 * IDXQ,
+                                                                            steps0, nb, m.sel_batch, sel_stride, s,
+                                                                            m.sel_scores, m.attn, tp_bytes, m.cs, active);
+            // the scores on tensor cores (3xTF32: FP32-level, not bitwise)
+            if (!bf_call && !tp_call && !basalt::kernels::qsa_block_scores_tc(st.idx_pooled, st.idx_pooled_stride, st.idx_dead, m.q_idx + t0 * IDXQ,
+                                                                             steps0, nb, sel_stride, s, m.sel_scores,
+                                                                             m.cs, active))
+                basalt::kernels::qsa_block_scores(st.idx_pooled, st.idx_pooled_stride, st.idx_dead, m.q_idx + t0 * IDXQ, steps0, nb,
+                                                  sel_stride, s, m.sel_scores, m.cs, active);
+            // the partitioned radix select (NInfer's) where m.attn is free (not the two-pass scores' scratch), at every
+            // depth (the layout gives m.attn the room of its candidates); the same ids
+            if (!(bf_call && basalt::kernels::qsa_block_topk_part(m.sel_scores, steps0, nb, sel_stride, m.cap, s,
+                                                                  m.sel_ids + t0 * m.cap, m.attn, tp_bytes, m.cs, active)))
+                basalt::kernels::qsa_block_topk(m.sel_scores, steps0, nb, sel_stride, m.cap, s,
+                                                m.sel_ids + t0 * m.cap, m.cs, active);
+            if (tp_call && tp_check) {
+                // this stage's own buffers, on its own card (a layer split runs one Prefill per card), freed with m.owned
+                if (m.tp_ref_sc == nullptr) {
+                    float* sc = nullptr;
+                    int32_t* ids = nullptr;
+                    const bool ok =
+                        cudaMalloc((void**) &sc, (size_t) m.sel_batch * (size_t) m.max_blocks * sizeof(float)) == cudaSuccess &&
+                        cudaMalloc((void**) &ids, (size_t) m.sel_batch * (size_t) m.cap * sizeof(int32_t)) == cudaSuccess;
+                    if (sc) m.owned.push_back(sc);
+                    if (ids) m.owned.push_back(ids);
+                    if (!ok) {
+                        err = "qsa_two_pass_check: no room for its buffers";
+                        return false;
+                    }
+                    m.tp_ref_sc = sc;
+                    m.tp_ref_ids = ids;
+                }
+                float* const ref_sc = m.tp_ref_sc;
+                int32_t* const ref_ids = m.tp_ref_ids;
+                if (!basalt::kernels::qsa_block_scores_tc(st.idx_pooled, st.idx_pooled_stride, st.idx_dead, m.q_idx + t0 * IDXQ, steps0, nb,
+                                                          m.max_blocks, s, ref_sc, m.cs, active)) {
+                    err = "qsa_two_pass_check: the tensor-core scorer did not run";
+                    return false;
+                }
+                basalt::kernels::qsa_block_topk(ref_sc, steps0, nb, m.max_blocks, m.cap, s, ref_ids, m.cs, active);
+                if (!basalt::kernels::qsa_two_pass_check(m.sel_scores, m.sel_ids + t0 * m.cap, ref_sc, ref_ids, steps0, nb,
+                                                         m.sel_batch, m.max_blocks, m.cap, m.attn, m.cs)) {
+                    static std::atomic<bool> said{false};
+                    if (!said.exchange(true))
+                        basalt::log::warn("basalt prefill", "qsa_two_pass_check: %lld blocks are too many to check",
+                                          (long long) m.max_blocks);
+                }
             }
         }
     }

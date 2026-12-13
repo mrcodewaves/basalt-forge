@@ -1,4 +1,5 @@
 #include "common.hpp"
+#include "basalt/models/qwen4exp/kernels/hc_fp8_mix.hpp"
 #include "basalt/core/diag.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fused_ada.hpp"
 #include "basalt/models/qwen4exp/kernels/i8p_head.hpp"
@@ -330,11 +331,25 @@ bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::stri
             draft_hc_read(h, cs);
             pscope_off();
         } else {
-            for (int t = 0; t < T; ++t)
-                gr_read(R_ + (size_t) t * HC * N, f32("hyper_connection_mixer.hc_norm.weight"),
-                        hc("hyper_connection_mixer.input_mix_weight_down.weight"),
-                        hc("hyper_connection_mixer.input_mix_weight_up.weight"), nullptr, EPS, gs, ss.block.gr,
-                        sample_ + t * N, dummy_inj_, cs);
+            const uint16_t* mix_down = hc("hyper_connection_mixer.input_mix_weight_down.weight");
+            if (T > 1 && basalt::kernels::hc_fp8_mix_has(mix_down)) {
+                std::vector<FusedGrArgs> fa((size_t) T);
+                for (int t = 0; t < T; ++t) {
+                    fa[t].R = R_ + (size_t) t * HC * N; fa[t].R_out = R_ + (size_t) t * HC * N; fa[t].apply = false;
+                    fa[t].w_norm = f32("hyper_connection_mixer.hc_norm.weight");
+                    fa[t].w_down = mix_down;
+                    fa[t].w_up = hc("hyper_connection_mixer.input_mix_weight_up.weight");
+                    fa[t].w_inject = nullptr; fa[t].eps = EPS; fa[t].lo = lo_ + t * g.hc_lr; fa[t].rs = rs_ + t * HC;
+                    fa[t].mixed = sample_ + t * N;
+                }
+                fused_gr_read_multi(fa.data(), T, xn_, cs);
+            } else {
+                for (int t = 0; t < T; ++t)
+                    gr_read(R_ + (size_t) t * HC * N, f32("hyper_connection_mixer.hc_norm.weight"),
+                            hc("hyper_connection_mixer.input_mix_weight_down.weight"),
+                            hc("hyper_connection_mixer.input_mix_weight_up.weight"), nullptr, EPS, gs, ss.block.gr,
+                            sample_ + t * N, dummy_inj_, cs);
+            }
         }
         if (fold_write) fork_next_hidden();
         if (mixer_q8 && head_pdl) {   // the head follows the read
