@@ -14,6 +14,7 @@
 #include "basalt/platform/compiler.hpp"
 #include "basalt/platform/file.hpp"
 #include "context.hpp"
+#include "ple_override.hpp"
 #include "basalt/models/qwen4exp/decode/native_dense.hpp"
 #include "dense_i8.hpp"
 #include "../../../program/generate/run.hpp"
@@ -272,6 +273,14 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
         // the source tensors hold the PLE table (a pack without per-layer embeddings has neither it nor the layer's weights)
         try {
             const basalt::GgufModel model(o.native_shards);
+            if (!o.ple_file.empty()) {
+                try {
+                    const auto error = check_ple_override(model, GgufFile(o.ple_file));
+                    if (!error.empty()) return fatal_start_error("--ple-file " + o.ple_file + ": " + error);
+                } catch (const std::exception& e) {
+                    return fatal_start_error("--ple-file " + o.ple_file + ": " + e.what());
+                }
+            }
             if (model.find("per_layer_token_embd.weight") == nullptr && model.find("blk.1.ple_key.weight") != nullptr) {
                 basalt::log::error("basalt generate", "%s has no per_layer_token_embd.weight", o.model.c_str());
                 return 2;

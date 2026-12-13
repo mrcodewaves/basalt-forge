@@ -1,0 +1,9 @@
+run,pid,startup_s,rss_GiB,swap_KiB,peak_anon_GiB,gpu_MiB,read_GiB,speed_rss_GiB,speed_read_MiB,external_direct_fd_seen
+embedded-direct,351259,37.37,8.834,0,5.088,22324,22.591,,,False
+IQ4_NL-direct,371661,35.17,8.833,0,5.088,21938,24.175,,,True
+IQ4_NL-ram,373013,43.48,18.877,0,15.135,21938,32.879,,,True
+Q8_0-ram,373850,60.62,28.413,0,24.668,21930,42.419,28.413,0.0,True
+clean-Q8_0-direct,381240,32.87,9.086,0,5.342,21930,24.217,9.086,178.7,True
+clean-embedded-direct,382442,31.26,8.837,0,5.092,21938,22.591,8.837,187.6,False
+clean-BF16-direct,383332,30.86,9.668,0,5.922,21930,26.668,9.552,196.1,True
+clean-IQ4_NL-direct,386899,31.76,8.838,0,5.091,21938,24.175,8.838,185.0,True

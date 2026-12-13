@@ -77,12 +77,17 @@ def split_engine_extras(extras: list[str]) -> list[str]:
 ENGINE_VALUE_FORMS = {"control-vector-layer-range": ["start", "end"]}
 
 
-def engine_words(key: str, value) -> list[str]:
+def engine_words(key: str, value, here: Path | None = None) -> list[str]:
     """The engine words for one config entry: a switch is true (the flag) or false (nothing), a string or number is
     one value, and a flag that takes several values (`ENGINE_VALUE_FORMS`) is a list of exactly that many. ValueError
     otherwise."""
     name = str(key).strip().lower().replace("_", "-").removeprefix("--")
     flag = "--" + name
+    if name == "ple-file":
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("ple-file requires a path")
+        if here is not None:
+            value = str(here / os.path.expanduser(value))
     if isinstance(value, bool):
         return [flag] if value else []
     form = ENGINE_VALUE_FORMS.get(name)
@@ -232,7 +237,7 @@ def load_config_file(path: str, ap: argparse.ArgumentParser) -> ConfigFile:
         elif name in known:
             raise ValueError(f'engine.{key}: a server option, set it under "server"')
         else:
-            shared_engine[name] = engine_words(key, value)
+            shared_engine[name] = engine_words(key, value, here)
     models: list[ModelEntry] = []
     for i, entry in enumerate(entries):
         where = f"models[{i}]"
@@ -247,7 +252,7 @@ def load_config_file(path: str, ap: argparse.ArgumentParser) -> ConfigFile:
             elif name in known:
                 raise ValueError(f'{where}.{key}: a server option, set it under "server"')
             else:
-                entry_engine[name] = engine_words(key, value)
+                entry_engine[name] = engine_words(key, value, here)
         argv = [w for k, words in shared_model.items() if k not in entry_model for w in words]
         argv += [w for words in entry_model.values() for w in words]
         s_words = [w for k, words in shared_engine.items() if k not in entry_engine for w in words]

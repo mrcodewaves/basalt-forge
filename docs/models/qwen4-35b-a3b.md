@@ -101,6 +101,20 @@ Given on the command line or in a config file ([configuration](../configuration/
 bin/basalt serve Qwen4-35B-A3B-NVFP4.basalt --kv int8 --max-context 262144 --ple-io ram --vision dynamic
 ```
 
+### External PLE table
+
+Use `--ple-file PATH` with `generate` or `serve` to replace just the n-gram embedding rows at startup. Omit it to use the embedded table. Keep the complete pack. Its hash constants, tokenizer, projections, experts and drafter still apply. Restart to switch tables.
+
+```bash
+bin/basalt serve "$MODEL" --ple-file "$TABLE" --ple-io direct --vision off
+```
+
+The file must be a standalone GGUF v3 (including `.gguf_file`) containing only `per_layer_token_embd.weight` at offset zero in IQ4_NL, Q8_0 or BF16. The dimensions must match the pack and the payload must fill the data section. Any supplied `qwen4exp.ple.*` values must match. A table without those keys cannot establish checkpoint identity. Verify the release and SHA-256 before use. An invalid override fails startup.
+
+In a server JSON config, set `"ple-file": "tables/my-table.gguf_file"` in the relevant model entry. Relative paths resolve against the config directory, or the invoking directory on the command line. Use a per-model setting when serving different checkpoints.
+
+Direct mode reads rows from the selected file with a bounded cache. RAM mode preloads one table. For Unbound v1.3 the additional table sizes are 10.73 GiB (IQ4_NL), 20.27 GiB (Q8_0) and 38.15 GiB (BF16). Allow room for the rest of the engine and operating system. The engine log identifies the selected path, format and mode. See the [RTX 4090 comparison](../../notes/benchmarks/ple-v13-4090/README.md) for speed, memory and output quality.
+
 ## Memory and cards
 
 - **One card:** on a 32 GB card every expert is resident, and the n-gram table's rows are read from the SSD as they

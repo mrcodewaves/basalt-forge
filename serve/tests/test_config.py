@@ -92,6 +92,18 @@ def engine_parser_flags() -> dict:
 
 
 class ConfigFile(unittest.TestCase):
+    def test_ple_file_resolves_at_config_and_entry_wins(self):
+        cfg = {"version": CONFIG_VERSION, "engine": {"ple-file": "shared.gguf_file"},
+               "models": [{"model": "a"}, {"model": "b", "ple_file": "my table.gguf_file"}]}
+        a, b = load_config_file(conf(cfg), build_parser()).models
+        self.assertEqual(a.shared_words, ["--ple-file", str(Path(TMP.name) / "shared.gguf_file")])
+        self.assertEqual(b.shared_words, [])
+        self.assertEqual(b.own_words, ["--ple-file", str(Path(TMP.name) / "my table.gguf_file")])
+        for bad in (True, False, "", 1, []):
+            cfg["engine"]["ple-file"] = bad
+            with self.assertRaisesRegex(ValueError, "ple-file"):
+                load_config_file(conf(cfg), build_parser())
+
     def test_line_comments_in_the_config(self):
         alias = 'https://example.test/a"//b\\'
         entry = json.dumps({"model": "m.basalt", "alias": alias})
@@ -638,13 +650,14 @@ class EveryOption(unittest.TestCase):
                 continue
             if flag[2:] in ENGINE_VALUE_FORMS:             # the flags that take several values
                 continue
-            cli = [flag, "5"] if takes_value else [flag]
-            cfgv = 5 if takes_value else True
+            value = str(Path(TMP.name) / "table.gguf_file") if flag == "--ple-file" else 5
+            cli = [flag, str(value)] if takes_value else [flag]
+            cfgv = value if takes_value else True
             _, _, _, cli_words = parse(cli)
             _, _, file_words, _ = parse([], {"engine": {flag: cfgv}})
             self.assertEqual(cli_words[:1], [flag], flag)
-            self.assertEqual(cli_words[1:], ["5"] * takes_value, flag)
-            self.assertEqual(file_words, [flag, "5"] if takes_value else [flag], flag)
+            self.assertEqual(cli_words[1:], [str(value)] * takes_value, flag)
+            self.assertEqual(file_words, cli, flag)
             check_engine_flags(cli_words, known, "cli")
             check_engine_flags(file_words, known, "config")
 
