@@ -24,7 +24,7 @@ Sampled sources used Python 3.12 with seed 4090 restarted per file. Reasoning us
 
 ## Reproducing the grouped variant
 
-The [experimental patch](grouped.patch) changes the NVFP4 expert selector while keeping Forge scheduling. The normal build uses tile. Use a separate clean checkout at `67496b285` to keep both binaries available. From its repository root, run the following before the [standard build](../../../README.md).
+The [experimental patch](grouped.patch) changes the NVFP4 expert selector while keeping Forge scheduling. The normal build uses tile. Use a separate clean checkout at `0b59068db` to keep both binaries available. From its repository root, run the following before the [standard build](../../../README.md).
 
 ```bash
 git apply --check docs/forge/data/grouped.patch
