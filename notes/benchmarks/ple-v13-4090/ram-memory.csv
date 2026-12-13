@@ -1,0 +1,6 @@
+run,startup_s,peak_engine_rss_GiB,peak_device_MiB,max_engine_swap_KiB,min_guest_available_MiB,min_host_available_MiB,speed_read_MiB
+BF16-ram,77.76,42.122,21862,0,3492,3864,0.0
+Q8_0-ram,53.41,24.243,21862,0,21969,7070,0.0
+IQ4_NL-ram,41.69,14.706,21870,0,31809,26447,0.0
+BF16-direct,30.26,4.679,21862,0,42147,35805,192.62
+repeat-BF16-ram,77.16,43.487,21926,0,2612,7412,12173.74

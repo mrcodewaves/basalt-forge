@@ -4,6 +4,8 @@
 
 [Method, hashes and commands](method.md) · [Identity evidence](identity.txt) · [Placement](placement.txt) · [Task results](quality.md)
 
+[Phase 2 pack and identity checks](external-pack.md) · [BF16 in RAM versus direct reads](ram.md)
+
 ## Direct SSD comparison
 
 December 13, 2026. One RTX 4090, 450 W, WSL2, tile build, DFlash 2, 8 draft tokens, 100% GPU expert placement. Six short and six long prompts per start, zero cached prompt tokens. Medians in tokens/s and seconds. These are the clean-prefixed runs after both downloads finished. Order was Q8_0, embedded, BF16, external IQ4_NL.

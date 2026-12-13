@@ -1,0 +1,11 @@
+run,group,decode,prefill,ttft_s,total_s,accept_pct,phase1_matches
+BF16-ram,short,334.55,,0.11,1.546,73.72,6
+BF16-ram,long,283.95,11530.4,3.223,5.213,72.13,0
+Q8_0-ram,short,344.85,,0.109,1.491,74.64,6
+Q8_0-ram,long,291.25,11510.75,3.23,5.186,69.24,0
+IQ4_NL-ram,short,336.4,,0.11,1.531,73.99,6
+IQ4_NL-ram,long,289.2,11535.35,3.221,5.203,70.79,0
+BF16-direct,short,328.65,,0.115,1.567,73.72,6
+BF16-direct,long,277.95,11505.5,3.231,5.267,72.13,0
+repeat-BF16-ram,short,354.0,,0.126,1.579,73.85,6
+repeat-BF16-ram,long,285.35,6510.6,5.695,7.502,69.1,6

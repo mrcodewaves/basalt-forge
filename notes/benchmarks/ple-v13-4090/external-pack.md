@@ -43,7 +43,7 @@ Local evidence is under `.forge/ple2/`, including pack.py, pack.log, the origina
 python tests/program/qwen4_ple_file_test.py bin/basalt "$ORIGINAL" "$M"
 ```
 
-All 12 engine sessions matched the corresponding per-table control. IQ4_NL and Q8_0 each generated 798 IDs across four prompts, including an early stop at 30 tokens on the last prompt. BF16 generated 896, reaching the 128-token limit on the last prompt. The original pack also matched its IQ4_NL control with no override. The smaller pack matched in RAM mode with IQ4_NL and Q8_0. BF16 was tested in direct mode only because preloading 38.15 GiB leaves limited headroom in the 50.98 GiB guest.
+All 12 engine sessions matched the corresponding per-table control. IQ4_NL and Q8_0 each generated 798 IDs across four prompts, including an early stop at 30 tokens on the last prompt. BF16 generated 896, reaching the 128-token limit on the last prompt. The original pack also matched its IQ4_NL control with no override. The smaller pack matched in RAM mode with IQ4_NL and Q8_0. The 262K identity runs used BF16 in direct mode only. A [separate BF16 RAM comparison](ram.md) used a 40,960-token ceiling to leave more host memory available.
 
 All [12 streaming chat response hashes](external-pack-chat.csv) matched [Phase 1](requests.csv), using the clean direct runs, indices 0–3 for each table. Each server start used the same warm-up and three short requests followed by a 36,884-token input. Each response reached 512 tokens. All 62 server config tests and 25 rejection cases passed, including inconsistent pack metadata, missing files and incompatible tables.
 
