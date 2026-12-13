@@ -21,3 +21,14 @@ bin/basalt-bench --model "$PACK" --engine "$ENGINE" --fixtures "$PWD/data/bench"
 The tests used one fresh server per path, tile then grouped. Both disabled prompt and conversation caches. Response caps were 1,536 tokens for coding and reasoning, 650 for tools and 90 for retrieval. EvalPlus HumanEval+ v0.1.10 and MBPP+ v0.2.0 used [the upstream sanitizer and evaluator](https://github.com/evalplus/evalplus/tree/26d6d00bb1fd0fa37f39c99d5290da67891d1c5e) in an isolated sandbox. Extended passes require passing both base and extra tests.
 
 Sampled sources used Python 3.12 with seed 4090 restarted per file. Reasoning used GSM8K test, 50 Boolean expressions and 50 five-object logical deductions, scored on the normalized final line. Tool use sampled 100 each from simple Python, multiple, parallel, parallel multiple and irrelevance. The [BFCL Python checker](https://github.com/ShishirPatil/gorilla/tree/6ea57973c7a6097fd7c5915698c54c17c5b1b6c8/berkeley-function-call-leaderboard/bfcl_eval) compared calls and arguments. The no-call rule is specific to this evaluation. These data are not an official leaderboard submission.
+
+## Reproducing the grouped variant
+
+The [experimental patch](grouped.patch) changes the NVFP4 expert selector while keeping Forge scheduling. The normal build uses tile. Use a separate clean checkout at `67496b285` to keep both binaries available. From its repository root, run the following before the [standard build](../../../README.md).
+
+```bash
+git apply --check docs/forge/data/grouped.patch
+git apply docs/forge/data/grouped.patch
+```
+
+Grouped changes activation rounding and can produce different answers. The published comparison uses Unbound v1.3 on one RTX 4090. It does not establish general numerical equivalence.

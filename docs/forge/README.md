@@ -7,11 +7,11 @@ December 13, 2026 · [Build and serve](../../README.md) · [Measurement data](da
 | State | Work |
 |---|---|
 | Published on [develop](https://github.com/mrcodewaves/basalt-forge/tree/develop) | Ada build and serving support, A3B scale-copy fix, IQ4_XS gate/up fusion, GDN state updates and greedy sampling improvements |
-| Tested locally | Lookup without draft weights, window-wide FP8 reads, shorter hyper-connection kernels, NVFP4 prompt expert packing, grouped block selection and INT8 attention fallback |
-| Experimental | Grouped Q8_1 expert activations with Forge scheduling. Tile uses 16-bit activations and remains the baseline. |
+| Published on develop | Lookup without draft weights, window-wide FP8 reads, shorter hyper-connection kernels, NVFP4 prompt expert packing, grouped block selection and INT8 attention fallback |
+| Experimental | [Grouped Q8_1 expert activations](data/grouped.patch) with Forge scheduling. Tile uses 16-bit activations and remains the baseline. |
 | Planned | External PLE table override with one active table, compatibility validation and IQ4_NL, Q8_0 and BF16 comparisons |
 
-This documentation update publishes results from the local builds. Those changes are separate from the source currently available on GitHub. The local benchmark hashes identify the measured binaries. They are insufficient to reproduce unpublished kernels from a clean clone.
+The published [lookup](https://github.com/mrcodewaves/basalt-forge/commit/76b716fce) and [CUDA changes](https://github.com/mrcodewaves/basalt-forge/commit/67496b285) contain the source used for the optimized tile build. The binary hashes identify the original local runs. A rebuild embeds a new revision stamp.
 
 ## RTX 4090 results
 

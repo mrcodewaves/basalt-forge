@@ -10,11 +10,11 @@ Local LLM inference for a single **NVIDIA GeForce RTX 40-series GPU** (Ada Lovel
 
 - **Decode on Ada.** The development branch fixes overlapping hyper-connection scale writes and reduces repeated work in recurrent state updates, quantized expert projections and greedy token selection.
 - **Memory placement.** The engine can keep experts in VRAM, place overflow in system memory and fetch n-gram rows from an SSD. The KV cache has a separate GPU residency budget.
-- **Speculative decoding.** Qwen4 packs that include DFlash 2 or MTP can verify several proposed tokens in one window. Use `--spec 0` for a plain baseline.
+- **Speculative decoding.** Qwen4 packs that include DFlash 2 or MTP can verify several proposed tokens in one window. Packs without a drafter can use [suffix lookup](docs/models/qwen4-35b-a3b.md#drafting). Use `--spec 0` for a plain baseline.
 
 On an RTX 4090, the [published SC117 comparison](https://github.com/mrcodewaves/basalt-forge/blob/develop/notes/benchmarks/sc117-4090/decode-rerun.md) measured **189.8 → 215.0 tokens/s** on short prompts and **180.4 → 203.1 tokens/s** after roughly 37K input tokens. Those measurements used greedy decoding, vision off and no drafting. The original build had a correctness defect, so the two builds did not produce identical answers.
 
-**Local experiments** with Unbound v1.3 showed that grouped experts completed the coding suite faster and passed more tests, while making more unnecessary tool calls. The [experiment report](docs/forge/README.md) separates those local builds from the published source. Tile remains the reference implementation.
+**Local experiments** with Unbound v1.3 showed that grouped experts completed the coding suite faster and passed more tests, while making more unnecessary tool calls. See the [measurements and optional grouped patch](docs/forge/README.md). Tile remains the reference implementation.
 
 ## Build on Linux or WSL2
 
