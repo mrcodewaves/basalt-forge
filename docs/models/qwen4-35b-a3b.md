@@ -103,11 +103,13 @@ bin/basalt serve Qwen4-35B-A3B-NVFP4.basalt --kv int8 --max-context 262144 --ple
 
 ### External PLE table
 
-Use `--ple-file PATH` with `generate` or `serve` to replace just the n-gram embedding rows at startup. Omit it to use the embedded table. Keep the complete pack. Its hash constants, tokenizer, projections, experts and drafter still apply. Restart to switch tables.
+Use `--ple-file PATH` with `generate` or `serve` to replace just the n-gram embedding rows at startup. With a self-contained pack, omit the flag to use the embedded table. A pack built without that tensor requires an explicit path on every start. Its hash constants, tokenizer, projections, experts and drafter still apply. Restart to switch tables.
 
 ```bash
 bin/basalt serve "$MODEL" --ple-file "$TABLE" --ple-io direct --vision off
 ```
+
+The [Unbound v1.3 external-only pack](../../notes/benchmarks/ple-v13-4090/external-pack.md) records the original table dimensions in `meta.external_ple.shape`. It retains the PLE layer and hash constants. Set `MODEL` to that pack and `TABLE` to the matching release’s IQ4_NL, Q8_0 or BF16 file. The engine never guesses a table from a filename.
 
 The file must be a standalone GGUF v3 (including `.gguf_file`) containing only `per_layer_token_embd.weight` at offset zero in IQ4_NL, Q8_0 or BF16. The dimensions must match the pack and the payload must fill the data section. Any supplied `qwen4exp.ple.*` values must match. A table without those keys cannot establish checkpoint identity. Verify the release and SHA-256 before use. An invalid override fails startup.
 

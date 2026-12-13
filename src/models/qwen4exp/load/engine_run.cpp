@@ -47,8 +47,10 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
                 const basalt::GgufFile pack_meta(o.native_shards.front());
                 if (const std::string refused = geometry_from_meta(pack_meta, gm); !refused.empty())
                     return fatal_start_error(o.model + ": " + refused);
+                const auto error = check_ple_source(pack_meta, model_file.meta().get("external_ple"), gm.ple_dim, o.ple_file);
+                if (!error.empty()) return fatal_start_error((o.ple_file.empty() ? o.model : "--ple-file " + o.ple_file) + ": " + error);
             } catch (const std::exception& e) {
-                return fatal_start_error(o.model + ": " + e.what());
+                return fatal_start_error((o.ple_file.empty() ? o.model : "--ple-file " + o.ple_file) + ": " + e.what());
             }
             dense_pack = gm.dense();
             if (dense_pack) {   // nothing of the expert machinery exists: its options mean nothing
@@ -269,27 +271,6 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
     basalt::core::qsa_set_kv_resident(o.kv_resident);
     const bool no_spec = cli::normalize_speculation_options(o);
     basalt::core::layer_set_shared_early(true);
-    {
-        // the source tensors hold the PLE table (a pack without per-layer embeddings has neither it nor the layer's weights)
-        try {
-            const basalt::GgufModel model(o.native_shards);
-            if (!o.ple_file.empty()) {
-                try {
-                    const auto error = check_ple_override(model, GgufFile(o.ple_file));
-                    if (!error.empty()) return fatal_start_error("--ple-file " + o.ple_file + ": " + error);
-                } catch (const std::exception& e) {
-                    return fatal_start_error("--ple-file " + o.ple_file + ": " + e.what());
-                }
-            }
-            if (model.find("per_layer_token_embd.weight") == nullptr && model.find("blk.1.ple_key.weight") != nullptr) {
-                basalt::log::error("basalt generate", "%s has no per_layer_token_embd.weight", o.model.c_str());
-                return 2;
-            }
-        } catch (const std::exception& e) {
-            basalt::log::error("basalt generate", "%s: %s", o.model.c_str(), e.what());
-            return 2;
-        }
-    }
     basalt::kernels::RopeScaling rope_cfg;
     if (const auto code = cli::validate_generation_options(o, multi_gpu)) return *code;
 

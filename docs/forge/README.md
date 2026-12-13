@@ -9,7 +9,8 @@ December 13, 2026 · [Build and serve](../../README.md) · [Measurement data](da
 | Published on [develop](https://github.com/mrcodewaves/basalt-forge/tree/develop) | Ada build and serving support, A3B scale-copy fix, IQ4_XS gate/up fusion, GDN state updates and greedy sampling improvements |
 | Published on develop | Lookup without draft weights, window-wide FP8 reads, shorter hyper-connection kernels, NVFP4 prompt expert packing, grouped block selection and INT8 attention fallback |
 | Experimental | [Grouped Q8_1 expert activations](data/grouped.patch) with Forge scheduling. Tile uses 16-bit activations and remains the baseline. |
-| Planned | External PLE table override with one active table, compatibility validation and IQ4_NL, Q8_0 and BF16 comparisons |
+| Published on develop | [External PLE table selection and IQ4_NL, Q8_0 and BF16 comparisons](../../notes/benchmarks/ple-v13-4090/README.md) |
+| Phase 2 | [Separate Unbound v1.3 pack without embedded PLE rows](../../notes/benchmarks/ple-v13-4090/external-pack.md) |
 
 The published [lookup](https://github.com/mrcodewaves/basalt-forge/commit/76b716fce) and [CUDA changes](https://github.com/mrcodewaves/basalt-forge/commit/67496b285) contain the source used for the optimized tile build. The binary hashes identify the original local runs. A rebuild embeds a new revision stamp.
 
@@ -50,7 +51,7 @@ Grouped passed 14 coding tasks that tile missed and lost three. It cut client ti
 
 Both Standard packs embed an IQ4_NL n-gram table of about 10.73 GiB. With `--ple-io ram`, Forge holds the full table in host memory. With `--ple-io direct`, it reads rows from the pack on demand using a bounded cache. The setting changes residency, not precision.
 
-The proposed override would select a compatible external table instead of reading the embedded payload. Validation starts with identical IQ4_NL rows and then compares higher precision against that control. A Q8_0 or BF16 table changes only the embeddings. A more precise table does not restore information lost in quantized expert weights.
+Use `--ple-file PATH` to select one compatible external table at startup. The separate 21.29 GiB Unbound v1.3 pack requires this option. The original 32.02 GiB pack retains its embedded default. A Q8_0 or BF16 table changes only the embeddings. A more precise table does not restore information lost in quantized expert weights.
 
 ## Reading the numbers
 
