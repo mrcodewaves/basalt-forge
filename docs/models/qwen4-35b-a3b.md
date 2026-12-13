@@ -123,8 +123,16 @@ bin/basalt serve Qwen4-35B-A3B-NVFP4.basalt --kv int8 --max-context 262144 --ple
 
 ## Drafting
 
-On by default (`--spec` default 8; `--spec 0` turns it off): on one card or beside a peer with the pack's DFlash 2 block drafter when it has
-one (below), else, and with a layer split, with its MTP drafter. Greedy output is bitwise the same
+For a pack **without draft weights**, serving defaults to one token per window. To try prompt lookup, pass
+`--spec 2 --suffix-draft 3` to `basalt serve`. A match of at least three tokens in the conversation can supply
+drafts. The shared policy chooses how many to verify, up to three in this example (the anchor plus three drafts).
+The lookup window is capped at eight rows including the anchor. Repeated code can benefit more than free-form
+answers. Use `--spec 0` to disable lookup. With no draft weights, `--suffix-draft 0` leaves no source for
+`--spec` values of two or more. The CLI's standalone generation path is unchanged.
+
+For packs **with draft weights**, drafting defaults to `--spec 8` and `--spec 0` turns it off. On one card
+or beside a peer, the engine uses the pack's DFlash 2 block drafter when available. Otherwise, or with a
+layer split, it uses MTP. Greedy output is bitwise the same
 with drafting on or off. The converter gives the drafter a draft vocabulary (`data/draft-vocab/qwen4-mtp.txt`, the
 `mtp/draft_vocab` section): its draft steps score those tokens' head rows, plus the conversation's own tokens that the list
 lacks, instead of the whole 248,320-row head, from a copy of those rows. A pack converted without it drafts over the whole

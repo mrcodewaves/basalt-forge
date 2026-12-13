@@ -31,7 +31,7 @@ std::vector<std::string> shipped_profiles(const std::string& key) {
 
 std::optional<int> resolve_model_options(Options& o, bool multi_gpu) {
     // Built-in defaults for what is given nowhere: the fastest settings that need no knowledge of the machine.
-    // Speculation needs the pack's drafter; prompt chunks are sized from what the expert cache can lend; the experts
+    // Only auto-enable speculation with draft weights. Prompt chunks are sized from what the expert cache can lend; the experts
     // the GPU does not hold go to page-locked RAM when they fit (a plain file mapping when not); the adaptive tier
     // of a server on one card runs a round every window.  An explicit flag always wins.
     if (!o.spec_given && (!o.mtp.empty() || !o.dflash2.empty())) o.spec = 8;
